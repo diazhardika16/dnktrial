@@ -288,3 +288,807 @@
         <b id="infoBatch"></b>
         <table class="rekap-edit" id="tblRekapEdit">
           <thead>
+            <tr><th>Rekening</th><th class="num">Total pengajuan awal</th><th class="num">Total sekarang</th><th class="num">Selisih</th></tr>
+          </thead>
+          <tbody id="tbRekapEdit"></tbody>
+        </table>
+      </div>
+
+      <div class="tbl-wrap">
+        <table id="tblEdit">
+          <thead></thead>
+          <tbody id="tbEdit"></tbody>
+        </table>
+      </div>
+
+      <div class="aksi-bar">
+        <div class="kiri"><b id="infoUbah">0 baris diubah</b></div>
+        <div class="btns">
+          <button type="button" class="btn btn-merah" id="btnHapus">Hapus pengajuan</button>
+          <button type="button" class="btn btn-hijau" id="btnTerapkan">Terapkan perubahan</button>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- Review -->
+<div id="ovReview" class="overlay" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="reviewJudul">
+    <h2 id="reviewJudul">Konfirmasi &amp; Summary Pengajuan (Per Rekening)</h2>
+    <div id="infoReview" class="pesan info"></div>
+    <div id="reviewBody"></div>
+    <div id="pesanReview" class="pesan err" role="alert" hidden></div>
+    <div class="dialog-aksi">
+      <button type="button" class="btn btn-alt" id="btnKembali">Kembali</button>
+      <button type="button" class="btn btn-merah" id="btnSimpan">Simpan</button>
+    </div>
+  </div>
+</div>
+
+<!-- Hasil + WhatsApp -->
+<div id="ovHasil" class="overlay" hidden>
+  <div class="dialog hasil" role="dialog" aria-modal="true" aria-labelledby="hasilJudul">
+    <h2 id="hasilJudul">TERSIMPAN</h2>
+    <p class="kode" id="hasilKode"></p>
+    <pre id="hasilTeks"></pre>
+    <div class="dialog-aksi">
+      <button type="button" class="btn btn-share" id="btnShare">SHARE KE WHATSAPP</button>
+      <button type="button" class="btn btn-alt" id="btnSalin">Salin teks</button>
+      <button type="button" class="btn btn-alt" id="btnTutupHasil">Tutup</button>
+    </div>
+  </div>
+</div>
+
+<iframe name="hiddenFrame" id="hiddenFrame" title="pengiriman data" style="display:none"></iframe>
+
+<script>
+(function () {
+  "use strict";
+
+  // URL Web App Google Apps Script (proyek Pengajuan)
+  const SCRIPT_URL = "PASTE_URL_WEB_APP_PENGAJUAN_DI_SINI";
+
+  // ---------- Util ----------
+  const $ = (id) => document.getElementById(id);
+  const fmt = (n) => Math.round(Number(n) || 0).toLocaleString("id-ID");
+  const rp = (n) => "Rp " + fmt(n);
+  const angka = (s) => { const d = String(s == null ? "" : s).replace(/\D/g, ""); return d ? Number(d) : 0; };
+  const tglID = (iso) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || "");
+    return m ? m[3] + "/" + m[2] + "/" + m[1] : (iso || "");
+  };
+  const batal = (s) => /cancel/i.test(s || "");
+
+  function pesanError(kode) {
+    switch (kode) {
+      case "AKSES_DITOLAK": return "Akses ditolak oleh server. Periksa izin akun atau kode akses cadangan.";
+      case "TERKUNCI": return "Terlalu banyak percobaan salah. Coba lagi sekitar 10 menit lagi.";
+      case "KODE_BELUM_DIATUR": return "Kode akses di Apps Script belum diatur (KODE_AKSES masih bawaan).";
+      default: return kode || "Terjadi kesalahan.";
+    }
+  }
+
+  function setStatus(id, teks, jenis) {
+    const el = $(id);
+    if (!teks) { el.hidden = true; return; }
+    el.className = "pesan " + (jenis || "info");
+    el.textContent = teks;
+    el.hidden = false;
+  }
+  function setStatusList(id, judul, daftar, jenis) {
+    const el = $(id);
+    el.className = "pesan " + (jenis || "err");
+    el.textContent = judul;
+    const ul = document.createElement("ul");
+    daftar.forEach((t) => { const li = document.createElement("li"); li.textContent = t; ul.appendChild(li); });
+    el.appendChild(ul);
+    el.hidden = false;
+  }
+
+  // ---------- State ----------
+  const state = {
+    items: [],
+    tampil: [],
+    opsi: { pengajuan: [], rekening: [] },
+    sel: {},
+    edit: null,
+    batchDimuat: false,
+    teksWA: "",
+    userEmail: ""
+  };
+  let pin = "";
+  try { pin = sessionStorage.getItem("pengajuanPin") || ""; } catch (_) {}
+
+  // ---------- Gerbang verifikasi cadangan ----------
+  function tampilGerbang(pesan) {
+    $("gerbang").hidden = false;
+    $("pin").value = pin || "";
+    const p = $("pesanGerbang");
+    p.textContent = pesan || "";
+    p.hidden = !pesan;
+    $("pin").focus();
+  }
+  function keluarKarenaAkses() {
+    pin = "";
+    try { sessionStorage.removeItem("pengajuanPin"); } catch (_) {}
+    tampilGerbang("Akses ditolak. Masukkan kode akses cadangan bila diperlukan.");
+  }
+
+  $("formGerbang").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const v = $("pin").value.trim();
+    const btn = $("btnMasuk");
+    btn.disabled = true; btn.textContent = "MEMERIKSA...";
+    pin = v;
+    try {
+      const res = await panggil("ping");
+      if (res && res.email) state.userEmail = res.email;
+      if (pin) {
+        try { sessionStorage.setItem("pengajuanPin", pin); } catch (_) {}
+      } else {
+        try { sessionStorage.removeItem("pengajuanPin"); } catch (_) {}
+      }
+      $("gerbang").hidden = true;
+      muatDaftar();
+    } catch (err) {
+      pin = "";
+      tampilGerbang(err.message);
+    } finally {
+      btn.disabled = false; btn.textContent = "MASUK";
+    }
+  });
+
+  $("btnLewatiGerbang").addEventListener("click", async () => {
+    pin = "";
+    try { sessionStorage.removeItem("pengajuanPin"); } catch (_) {}
+    const btn = $("btnLewatiGerbang");
+    btn.disabled = true;
+    try {
+      const res = await panggil("ping");
+      if (res && res.email) state.userEmail = res.email;
+      $("gerbang").hidden = true;
+      muatDaftar();
+    } catch (err) {
+      tampilGerbang(err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // ---------- Komunikasi: GET lewat <script> (JSONP) ----------
+  let urut = 0;
+  function panggil(action, params) {
+    return new Promise((resolve, reject) => {
+      if (SCRIPT_URL.indexOf("PASTE_") === 0) {
+        reject(new Error("SCRIPT_URL belum diisi di file HTML."));
+        return;
+      }
+      const nama = "__jp" + (++urut) + "_" + Date.now();
+      const s = document.createElement("script");
+      const t = setTimeout(() => { bersih(); reject(new Error("Server tidak merespons. Coba lagi.")); }, 60000);
+      function bersih() {
+        clearTimeout(t);
+        window[nama] = function () {};
+        s.remove();
+      }
+      window[nama] = (res) => {
+        bersih();
+        if (res && res.ok) { resolve(res); return; }
+        const kode = res && res.error;
+        if (kode === "AKSES_DITOLAK" && action !== "ping") keluarKarenaAkses();
+        reject(new Error(pesanError(kode)));
+      };
+      s.onerror = () => { bersih(); reject(new Error("Tidak bisa menghubungi server.")); };
+      const queryObj = Object.assign({ action: action, callback: nama, t: Date.now() }, params || {});
+      if (pin) queryObj.kode = pin;
+      const q = new URLSearchParams(queryObj);
+      s.src = SCRIPT_URL + "?" + q.toString();
+      document.head.appendChild(s);
+    });
+  }
+
+  // ---------- Komunikasi: POST lewat form + iframe tersembunyi ----------
+  function kirimPost(aksi, payload) {
+    return new Promise((resolve, reject) => {
+      if (SCRIPT_URL.indexOf("PASTE_") === 0) {
+        reject(new Error("SCRIPT_URL belum diisi di file HTML."));
+        return;
+      }
+      const reqId = String(Date.now()) + Math.random().toString(36).slice(2, 7);
+      const f = document.createElement("form");
+      f.method = "POST";
+      f.action = SCRIPT_URL;
+      f.target = "hiddenFrame";
+      f.style.display = "none";
+      const tambah = (k, v) => {
+        const i = document.createElement("input");
+        i.type = "hidden"; i.name = k; i.value = v;
+        f.appendChild(i);
+      };
+      tambah("aksi", aksi);
+      if (pin) tambah("kode", pin);
+      tambah("reqId", reqId);
+      tambah("payload", JSON.stringify(payload));
+      document.body.appendChild(f);
+
+      function bersih() {
+        clearTimeout(timer);
+        window.removeEventListener("message", onMsg);
+        f.remove();
+      }
+      function onMsg(ev) {
+        const okOrigin = ev.origin.indexOf("googleusercontent.com") > -1 || ev.origin.indexOf("script.google.com") > -1;
+        const d = ev.data;
+        if (!okOrigin || !d || d.source !== "pengajuan-app" || d.reqId !== reqId) return;
+        bersih();
+        if (d.ok) { resolve(d); return; }
+        if (d.error === "AKSES_DITOLAK") keluarKarenaAkses();
+        reject(new Error(pesanError(d.error)));
+      }
+      const timer = setTimeout(() => {
+        bersih();
+        reject(new Error("Belum ada konfirmasi dari server setelah 60 detik. Cek sheet DB PENGAJUAN dulu sebelum mengulang, karena data bisa saja sudah tersimpan."));
+      }, 60000);
+      window.addEventListener("message", onMsg);
+      f.submit();
+    });
+  }
+
+  // ---------- Tabel (dipakai Pengajuan Baru dan Edit) ----------
+  const JUDUL_TETAP = [
+    "Nama Event / Tagging", "Tanggal Input", "Kode Unik", "Nama Requestor", "Tipe Pembayaran",
+    "Nama Brand Vendor / Event", "Nama Bank", "Nomor Rekening", "Nama Pemilik Rekening",
+    "Nominal Deal", "Sudah Transaksi", "Kekurangan"
+  ];
+  const JUDUL_ISI = ["PENGAJUAN", "NOMINAL", "REKENING"];
+
+  function buatHead(table) {
+    const thead = table.querySelector("thead");
+    thead.innerHTML = "";
+    const tr = document.createElement("tr");
+    JUDUL_TETAP.forEach((j) => { const th = document.createElement("th"); th.textContent = j; tr.appendChild(th); });
+    JUDUL_ISI.forEach((j) => { const th = document.createElement("th"); th.className = "merah"; th.textContent = j; tr.appendChild(th); });
+    thead.appendChild(tr);
+  }
+
+  function td(teks, kelas) {
+    const c = document.createElement("td");
+    c.textContent = teks == null ? "" : teks;
+    if (kelas) c.className = kelas;
+    return c;
+  }
+
+  function buatSelect(opsi, nilai) {
+    const s = document.createElement("select");
+    const o0 = document.createElement("option");
+    o0.value = ""; o0.textContent = "—";
+    s.appendChild(o0);
+    const daftar = opsi.slice();
+    if (nilai && daftar.indexOf(nilai) < 0) daftar.push(nilai);
+    daftar.forEach((v) => {
+      const o = document.createElement("option");
+      o.value = v; o.textContent = v;
+      s.appendChild(o);
+    });
+    s.value = nilai || "";
+    return s;
+  }
+
+  function autoNominal(it, rec, input) {
+    if (/lunas/i.test(rec.pengajuan)) {
+      rec.nominal = it.kekurangan;
+      rec.auto = true;
+    } else if (rec.auto) {
+      rec.nominal = 0;
+      rec.auto = false;
+    }
+    input.value = rec.nominal ? fmt(rec.nominal) : "";
+  }
+
+  function renderBaris(tbody, daftar, ambilRec, ubah) {
+    tbody.innerHTML = "";
+    const frag = document.createDocumentFragment();
+    daftar.forEach((it) => {
+      const rec = ambilRec(it);
+      const tr = document.createElement("tr");
+      if (rec.pengajuan) tr.className = "pilih";
+      tr.appendChild(td(it.namaEvent, "wrap"));
+      tr.appendChild(td(tglID(it.tglInput), "nowrap"));
+      tr.appendChild(td(it.kodeUnik, "nowrap"));
+      tr.appendChild(td(it.requestor));
+      tr.appendChild(td(it.tipe, "wrap"));
+      tr.appendChild(td(it.vendor, "wrap"));
+      tr.appendChild(td(it.bank));
+      tr.appendChild(td(it.norek, "nowrap"));
+      tr.appendChild(td(it.pemilik, "wrap"));
+      tr.appendChild(td(rp(it.nominalDeal), "num"));
+      tr.appendChild(td(rp(it.sudahTransaksi), "num"));
+      tr.appendChild(td(rp(it.kekurangan), "num"));
+
+      const sPeng = buatSelect(state.opsi.pengajuan, rec.pengajuan);
+      sPeng.setAttribute("aria-label", "Jenis pengajuan " + it.kodeUnik);
+      const iNom = document.createElement("input");
+      iNom.type = "text"; iNom.inputMode = "numeric"; iNom.autocomplete = "off"; iNom.placeholder = "0";
+      iNom.setAttribute("aria-label", "Nominal pengajuan " + it.kodeUnik);
+      iNom.value = rec.nominal ? fmt(rec.nominal) : "";
+      const sRek = buatSelect(state.opsi.rekening, rec.rekening);
+      sRek.setAttribute("aria-label", "Rekening sumber " + it.kodeUnik);
+
+      sPeng.addEventListener("change", () => {
+        rec.pengajuan = sPeng.value;
+        autoNominal(it, rec, iNom);
+        tr.classList.toggle("pilih", !!rec.pengajuan);
+        ubah();
+      });
+      iNom.addEventListener("input", () => {
+        const n = angka(iNom.value);
+        rec.nominal = n;
+        rec.auto = false;
+        iNom.value = n ? fmt(n) : "";
+        ubah();
+      });
+      sRek.addEventListener("change", () => { rec.rekening = sRek.value; ubah(); });
+
+      [sPeng, iNom, sRek].forEach((c) => { const x = document.createElement("td"); x.appendChild(c); tr.appendChild(x); });
+      frag.appendChild(tr);
+    });
+    tbody.appendChild(frag);
+  }
+
+  // ---------- Pengajuan Baru ----------
+  function isiDaftarFilter() {
+    const ev = Array.from(new Set(state.items.map((x) => x.namaEvent).filter(Boolean))).sort((a, b) => a.localeCompare(b, "id"));
+    const vn = Array.from(new Set(state.items.map((x) => x.vendor).filter(Boolean))).sort((a, b) => a.localeCompare(b, "id"));
+    const isi = (id, arr) => {
+      const dl = $(id); dl.innerHTML = "";
+      arr.forEach((v) => { const o = document.createElement("option"); o.value = v; dl.appendChild(o); });
+    };
+    isi("listEvent", ev);
+    isi("listVendor", vn);
+  }
+
+  async function muatDaftar() {
+    setStatus("statusBaru", "Memuat data UNFINISHED dari WEB DATABASE...", "info");
+    $("btnMuat").disabled = true;
+    try {
+      const res = await panggil("unfinished");
+      state.items = res.items || [];
+      state.opsi = res.opsi || { pengajuan: [], rekening: [] };
+      const ada = new Set(state.items.map((x) => String(x.id)));
+      Object.keys(state.sel).forEach((k) => { if (!ada.has(k)) delete state.sel[k]; });
+
+      const w = res.peringatan || [];
+      const box = $("peringatan");
+      if (w.length) { box.innerHTML = ""; setStatusList("peringatan", "Perlu diperiksa:", w, "warn"); }
+      else box.hidden = true;
+
+      isiDaftarFilter();
+      renderBaru();
+      const infoAkun = state.userEmail ? " (" + state.userEmail + ")" : "";
+      setStatus("statusBaru", state.items.length + " data UNFINISHED dimuat" + infoAkun + ".", "ok");
+    } catch (e) {
+      setStatus("statusBaru", e.message, "err");
+    } finally {
+      $("btnMuat").disabled = false;
+    }
+  }
+
+  function renderBaru() {
+    const fe = $("fEvent").value.trim().toLowerCase();
+    const fv = $("fVendor").value.trim().toLowerCase();
+    const dari = $("fDari").value;
+    const sampai = $("fSampai").value;
+    const daftar = state.items.filter((it) =>
+      (!fe || it.namaEvent.toLowerCase().indexOf(fe) > -1) &&
+      (!fv || it.vendor.toLowerCase().indexOf(fv) > -1) &&
+      (!dari || it.tglInput >= dari) &&
+      (!sampai || it.tglInput <= sampai)
+    );
+    const s = $("fSort").value;
+    daftar.sort((a, b) => {
+      if (s === "tanggal") return a.tglInput < b.tglInput ? -1 : a.tglInput > b.tglInput ? 1 : 0;
+      if (s === "vendor") return a.vendor.localeCompare(b.vendor, "id");
+      if (s === "kekurangan") return b.kekurangan - a.kekurangan;
+      return a.namaEvent.localeCompare(b.namaEvent, "id") || (a.tglInput < b.tglInput ? -1 : 1);
+    });
+    state.tampil = daftar;
+    renderBaris($("tbBaru"), daftar, (it) => {
+      if (!state.sel[it.id]) state.sel[it.id] = { pengajuan: "", nominal: 0, rekening: "", auto: false };
+      return state.sel[it.id];
+    }, hitungBaru);
+    hitungBaru();
+  }
+
+  function hitungBaru() {
+    let deal = 0, sudah = 0, kurang = 0;
+    state.tampil.forEach((it) => { deal += it.nominalDeal; sudah += it.sudahTransaksi; kurang += it.kekurangan; });
+    let diajukan = 0, n = 0;
+    Object.keys(state.sel).forEach((k) => {
+      const r = state.sel[k];
+      if (r.pengajuan) { n++; diajukan += r.nominal || 0; }
+    });
+    $("sDeal").textContent = rp(deal);
+    $("sSudah").textContent = rp(sudah);
+    $("sKurang").textContent = rp(kurang);
+    $("sAjuan").textContent = rp(diajukan);
+    $("jumlahTampil").textContent = state.tampil.length + " dari " + state.items.length + " data";
+    $("infoPilih").textContent = n + " item dipilih";
+    $("btnAjukan").disabled = n === 0;
+  }
+
+  ["fEvent", "fVendor", "fDari", "fSampai", "fSort"].forEach((id) => {
+    $(id).addEventListener("input", renderBaru);
+    $(id).addEventListener("change", renderBaru);
+  });
+  $("btnResetFilter").addEventListener("click", () => {
+    $("fEvent").value = ""; $("fVendor").value = ""; $("fDari").value = ""; $("fSampai").value = "";
+    $("fSort").value = "event";
+    renderBaru();
+  });
+  $("btnMuat").addEventListener("click", muatDaftar);
+  $("btnResetPilihan").addEventListener("click", () => { state.sel = {}; renderBaru(); });
+
+  function validasi(daftar) {
+    const galat = [];
+    daftar.forEach((x) => {
+      const tag = x.it.kodeUnik + " (" + x.it.namaEvent + ")";
+      if (!x.rec.pengajuan) galat.push(tag + ": jenis pengajuan tidak boleh kosong (pakai Cancellation bila dibatalkan).");
+      else if (!batal(x.rec.pengajuan)) {
+        if (!x.rec.rekening) galat.push(tag + ": rekening belum dipilih.");
+        if (!(x.rec.nominal > 0)) galat.push(tag + ": nominal harus lebih dari 0.");
+      }
+    });
+    return galat;
+  }
+
+  $("btnAjukan").addEventListener("click", () => {
+    const daftar = [];
+    state.items.forEach((it) => {
+      const r = state.sel[it.id];
+      if (r && r.pengajuan) daftar.push({ it: it, rec: r });
+    });
+    if (!daftar.length) return;
+    const galat = validasi(daftar);
+    if (galat.length) {
+      setStatusList("statusBaru", "Lengkapi dulu sebelum mengajukan:", galat, "err");
+      $("statusBaru").scrollIntoView({ block: "nearest" });
+      return;
+    }
+    setStatus("statusBaru", "", "");
+    bukaReview("Konfirmasi & Summary Pengajuan (Per Rekening)", daftar, "Simpan Pengajuan", async () => {
+      const res = await kirimPost("simpan", {
+        items: daftar.map((x) => ({
+          id: x.it.id, kodeUnik: x.it.kodeUnik,
+          pengajuan: x.rec.pengajuan, nominal: x.rec.nominal, rekening: x.rec.rekening
+        }))
+      });
+      tutupReview();
+      state.sel = {};
+      state.batchDimuat = false;
+      bukaHasil("PENGAJUAN TERSIMPAN", res);
+      muatDaftar();
+    });
+  });
+
+  // ---------- Review ----------
+  let aksiReview = null;
+  let labelSimpan = "Simpan";
+
+  function renderReview(daftar) {
+    const body = $("reviewBody");
+    body.innerHTML = "";
+    const grup = new Map();
+    daftar.forEach((x) => {
+      const k = x.rec.rekening || "Tanpa Rekening";
+      if (!grup.has(k)) grup.set(k, []);
+      grup.get(k).push(x);
+    });
+
+    let total = 0, no = 1, lebih = 0, ubah = 0;
+    grup.forEach((arr, rek) => {
+      const h = document.createElement("h3");
+      h.textContent = "REKENING: " + rek;
+      body.appendChild(h);
+
+      const wrap = document.createElement("div");
+      wrap.className = "tbl-wrap";
+      wrap.style.maxHeight = "none";
+      const t = document.createElement("table");
+      t.className = "tbl-review";
+      t.innerHTML = "<thead><tr><th>No</th><th>Event / Tagging</th><th>Requestor</th><th>Vendor</th><th>Bank</th><th>Pengajuan</th><th class='num'>Nominal</th></tr></thead>";
+      const tb = document.createElement("tbody");
+      let sub = 0;
+      arr.forEach((x) => {
+        const nom = x.rec.nominal || 0;
+        sub += nom; total += nom;
+        const tr = document.createElement("tr");
+        if (x.berubah) { tr.className = "ubah"; ubah++; }
+        if (!batal(x.rec.pengajuan) && nom > x.it.kekurangan + 0.5) { tr.className = "lebih"; lebih++; }
+        tr.appendChild(td(no++));
+        tr.appendChild(td(x.it.namaEvent, "wrap"));
+        tr.appendChild(td(x.it.requestor));
+        tr.appendChild(td(x.it.vendor, "wrap"));
+        tr.appendChild(td(x.it.bank + " - " + x.it.norek + " (a.n " + x.it.pemilik + ")", "wrap"));
+        tr.appendChild(td(x.rec.pengajuan));
+        tr.appendChild(td(rp(nom), "num"));
+        tb.appendChild(tr);
+      });
+      const trs = document.createElement("tr");
+      trs.className = "sub";
+      const c1 = td("Subtotal rekening ini"); c1.colSpan = 6;
+      trs.appendChild(c1);
+      trs.appendChild(td(rp(sub), "num"));
+      tb.appendChild(trs);
+      t.appendChild(tb);
+      wrap.appendChild(t);
+      body.appendChild(wrap);
+    });
+
+    const tot = document.createElement("div");
+    tot.className = "total-besar";
+    const a = document.createElement("span"); a.textContent = "TOTAL KESELURUHAN DIAJUKAN";
+    const b = document.createElement("span"); b.textContent = rp(total);
+    tot.appendChild(a); tot.appendChild(b);
+    body.appendChild(tot);
+
+    let info = daftar.length + " item · " + grup.size + " rekening";
+    if (ubah) info += " · " + ubah + " baris diubah (biru muda)";
+    if (lebih) info += " · " + lebih + " baris nominalnya melebihi kekurangan (kuning), periksa kembali";
+    $("infoReview").textContent = info;
+    $("infoReview").className = "pesan " + (lebih ? "warn" : "info");
+  }
+
+  function bukaReview(judul, daftar, label, aksi) {
+    $("reviewJudul").textContent = judul;
+    renderReview(daftar);
+    labelSimpan = label;
+    const b = $("btnSimpan");
+    b.textContent = label;
+    b.disabled = false;
+    $("pesanReview").hidden = true;
+    aksiReview = aksi;
+    $("ovReview").hidden = false;
+    b.focus();
+  }
+  function tutupReview() {
+    $("ovReview").hidden = true;
+    aksiReview = null;
+  }
+  $("btnKembali").addEventListener("click", tutupReview);
+  $("btnSimpan").addEventListener("click", async () => {
+    if (!aksiReview) return;
+    const b = $("btnSimpan");
+    b.disabled = true;
+    b.textContent = "Menyimpan...";
+    $("pesanReview").hidden = true;
+    try {
+      await aksiReview();
+    } catch (e) {
+      const p = $("pesanReview");
+      p.textContent = e.message;
+      p.hidden = false;
+      b.disabled = false;
+      b.textContent = labelSimpan;
+    }
+  });
+
+  // ---------- Hasil + WhatsApp ----------
+  function bukaHasil(judul, res) {
+    $("hasilJudul").textContent = judul;
+    $("hasilKode").textContent = "Kode Pengajuan: " + res.kode;
+    $("hasilTeks").textContent = res.teks;
+    state.teksWA = res.teks;
+    $("btnSalin").textContent = "Salin teks";
+    $("ovHasil").hidden = false;
+    $("btnShare").focus();
+  }
+  $("btnShare").addEventListener("click", () => {
+    if (!state.teksWA) return;
+    window.open("https://wa.me/?text=" + encodeURIComponent(state.teksWA), "_blank", "noopener");
+  });
+  $("btnSalin").addEventListener("click", async () => {
+    if (!state.teksWA) return;
+    try {
+      await navigator.clipboard.writeText(state.teksWA);
+    } catch (e) {
+      const ta = document.createElement("textarea");
+      ta.value = state.teksWA;
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); } catch (_) {}
+      ta.remove();
+    }
+    $("btnSalin").textContent = "Tersalin";
+    setTimeout(() => { $("btnSalin").textContent = "Salin teks"; }, 2000);
+  });
+  $("btnTutupHasil").addEventListener("click", () => { $("ovHasil").hidden = true; });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (!$("ovHasil").hidden) $("ovHasil").hidden = true;
+    else if (!$("ovReview").hidden) tutupReview();
+  });
+
+  // ---------- Tab ----------
+  function pilihTab(nama) {
+    const baru = nama === "baru";
+    $("tabBaru").setAttribute("aria-selected", String(baru));
+    $("tabEdit").setAttribute("aria-selected", String(!baru));
+    $("panelBaru").hidden = !baru;
+    $("panelEdit").hidden = baru;
+    if (!baru && !state.batchDimuat) muatBatches();
+  }
+  $("tabBaru").addEventListener("click", () => pilihTab("baru"));
+  $("tabEdit").addEventListener("click", () => pilihTab("edit"));
+
+  // ---------- Edit Pengajuan ----------
+  async function muatBatches() {
+    try {
+      const res = await panggil("batches");
+      const dl = $("listBatch");
+      dl.innerHTML = "";
+      (res.batches || []).forEach((b) => {
+        const o = document.createElement("option");
+        o.value = b.code;
+        o.label = tglID(b.tanggal) + " · " + b.vendor + " · " + b.jumlah + " item · " + rp(b.total);
+        dl.appendChild(o);
+      });
+      state.batchDimuat = true;
+    } catch (e) {
+      setStatus("statusEdit", e.message, "err");
+    }
+  }
+
+  function hitungEdit() {
+    const e = state.edit;
+    if (!e) return;
+    const awal = new Map(), kini = new Map();
+    const tambah = (m, k, n) => m.set(k, (m.get(k) || 0) + (n || 0));
+    let berubah = 0;
+    e.items.forEach((it) => {
+      tambah(awal, it.asli.rekening || "Tanpa Rekening", it.asli.nominal);
+      tambah(kini, it.rec.rekening || "Tanpa Rekening", it.rec.nominal);
+      if (it.rec.pengajuan !== it.asli.pengajuan || (it.rec.nominal || 0) !== (it.asli.nominal || 0) || it.rec.rekening !== it.asli.rekening) berubah++;
+    });
+    const semua = Array.from(new Set(Array.from(awal.keys()).concat(Array.from(kini.keys()))));
+    const tb = $("tbRekapEdit");
+    tb.innerHTML = "";
+    let tA = 0, tK = 0;
+    semua.forEach((rek) => {
+      const a = awal.get(rek) || 0, k = kini.get(rek) || 0;
+      tA += a; tK += k;
+      const tr = document.createElement("tr");
+      tr.appendChild(td(rek));
+      tr.appendChild(td(rp(a), "num"));
+      tr.appendChild(td(rp(k), "num"));
+      const selisih = k - a;
+      tr.appendChild(td((selisih > 0 ? "+" : selisih < 0 ? "-" : "") + rp(Math.abs(selisih)), "num" + (selisih > 0 ? " naik" : selisih < 0 ? " turun" : "")));
+      tb.appendChild(tr);
+    });
+    const tr = document.createElement("tr");
+    tr.className = "sub";
+    ["TOTAL", rp(tA), rp(tK)].forEach((v, i) => tr.appendChild(td(v, i ? "num" : "")));
+    const sel = tK - tA;
+    tr.appendChild(td((sel > 0 ? "+" : sel < 0 ? "-" : "") + rp(Math.abs(sel)), "num"));
+    tr.style.fontWeight = "700";
+    tb.appendChild(tr);
+
+    $("infoUbah").textContent = berubah + " baris diubah";
+    $("btnTerapkan").disabled = berubah === 0;
+  }
+
+  function renderEdit() {
+    const e = state.edit;
+    $("areaEdit").hidden = !e;
+    if (!e) return;
+    buatHead($("tblEdit"));
+    $("infoBatch").textContent = e.code + " · " + e.items.length + " baris · " + tglID(e.tanggal);
+    renderBaris($("tbEdit"), e.items, (it) => it.rec, hitungEdit);
+    hitungEdit();
+  }
+
+  async function muatBatch(kode) {
+    kode = (kode || "").trim();
+    if (!kode) { setStatus("statusEdit", "Pilih atau ketik kode pengajuan dulu.", "err"); return; }
+    setStatus("statusEdit", "Memuat " + kode + "...", "info");
+    try {
+      const res = await panggil("batch", { code: kode });
+      if (res.opsi) state.opsi = res.opsi;
+      const m = /^PG-(\d{4})(\d{2})(\d{2})-/.exec(res.code);
+      state.edit = {
+        code: res.code,
+        tanggal: m ? m[1] + "-" + m[2] + "-" + m[3] : "",
+        items: res.items.map((it) => Object.assign({}, it, {
+          rec: { pengajuan: it.pengajuan, nominal: it.nominal, rekening: it.rekening, auto: false },
+          asli: { pengajuan: it.pengajuan, nominal: it.nominal, rekening: it.rekening }
+        }))
+      };
+      renderEdit();
+      setStatus("statusEdit", "", "");
+    } catch (e) {
+      state.edit = null;
+      renderEdit();
+      setStatus("statusEdit", e.message, "err");
+    }
+  }
+
+  $("btnMuatBatch").addEventListener("click", () => muatBatch($("inCari").value));
+  $("inCari").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); muatBatch($("inCari").value); } });
+  $("btnSegarBatch").addEventListener("click", muatBatches);
+
+  $("btnTerapkan").addEventListener("click", () => {
+    const e = state.edit;
+    if (!e) return;
+    const daftar = e.items.map((it) => ({
+      it: it, rec: it.rec,
+      berubah: it.rec.pengajuan !== it.asli.pengajuan || (it.rec.nominal || 0) !== (it.asli.nominal || 0) || it.rec.rekening !== it.asli.rekening
+    }));
+    const diubah = daftar.filter((x) => x.berubah);
+    if (!diubah.length) { setStatus("statusEdit", "Belum ada perubahan.", "info"); return; }
+    const galat = validasi(daftar);
+    if (galat.length) {
+      setStatusList("statusEdit", "Lengkapi dulu sebelum menerapkan:", galat, "err");
+      return;
+    }
+    setStatus("statusEdit", "", "");
+    bukaReview("Konfirmasi Perubahan " + e.code, daftar, "Terapkan Perubahan", async () => {
+      const res = await kirimPost("edit", {
+        code: e.code,
+        items: diubah.map((x) => ({
+          row: x.it.row, kodeUnik: x.it.kodeUnik,
+          pengajuan: x.rec.pengajuan, nominal: x.rec.nominal, rekening: x.rec.rekening
+        }))
+      });
+      tutupReview();
+      bukaHasil("PERUBAHAN DITERAPKAN", res);
+      state.batchDimuat = false;
+      muatBatch(e.code);
+      muatBatches();
+    });
+  });
+
+  $("btnHapus").addEventListener("click", async () => {
+    const e = state.edit;
+    if (!e) return;
+    const ketik = window.prompt("Hapus SELURUH pengajuan " + e.code + " (" + e.items.length + " baris)?\nKetik kode pengajuan untuk konfirmasi:");
+    if (ketik === null) return;
+    if (ketik.trim() !== e.code) {
+      setStatus("statusEdit", "Kode yang diketik tidak cocok. Penghapusan dibatalkan.", "err");
+      return;
+    }
+    setStatus("statusEdit", "Menghapus " + e.code + "...", "info");
+    $("btnHapus").disabled = true;
+    try {
+      const res = await kirimPost("hapus", { code: e.code });
+      state.edit = null;
+      renderEdit();
+      $("inCari").value = "";
+      setStatus("statusEdit", "Pengajuan " + e.code + " dihapus (" + res.jumlah + " baris).", "ok");
+      state.batchDimuat = false;
+      muatBatches();
+      muatDaftar();
+    } catch (err) {
+      setStatus("statusEdit", err.message, "err");
+    } finally {
+      $("btnHapus").disabled = false;
+    }
+  });
+
+  // ---------- Mulai (langsung coba akses tanpa mewajibkan PIN di awal) ----------
+  buatHead($("tblBaru"));
+  buatHead($("tblEdit"));
+  (async function mulai() {
+    try {
+      const res = await panggil("ping");
+      if (res && res.email) state.userEmail = res.email;
+      $("gerbang").hidden = true;
+      muatDaftar();
+    } catch (err) {
+      tampilGerbang(err.message);
+    }
+  })();
+})();
+</script>
+</body>
+</html>
