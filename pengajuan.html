@@ -178,16 +178,15 @@
 </head>
 <body>
 
-<!-- Gerbang verifikasi cadangan (hanya muncul jika backend menolak akses tanpa kode) -->
+<!-- Gerbang kode akses -->
 <div id="gerbang" class="overlay" hidden>
   <form id="formGerbang" class="dialog kecil" autocomplete="off">
-    <h2>Verifikasi Akses</h2>
-    <p>Masukkan kode akses cadangan jika sesi akun belum diizinkan otomatis.</p>
+    <h2>Masuk</h2>
+    <p>Masukkan kode akses untuk membuka halaman pengajuan.</p>
     <label for="pin">Kode akses</label>
-    <input id="pin" type="password" autocomplete="current-password">
+    <input id="pin" type="password" autocomplete="current-password" required>
     <div id="pesanGerbang" class="pesan err" role="alert" hidden></div>
     <button type="submit" class="btn btn-merah" id="btnMasuk">MASUK</button>
-    <button type="button" class="btn btn-alt" id="btnLewatiGerbang">Coba Akses Otomatis</button>
   </form>
 </div>
 
@@ -347,7 +346,7 @@
   "use strict";
 
   // URL Web App Google Apps Script (proyek Pengajuan)
-  const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzbDDuntrbhNC_-UhyDkzP6D3ICp13iTFFVrHSzAfXcnLc8vG5dobEkduYwRhkXtsDx/exec";
+  const SCRIPT_URL = "PASTE_URL_WEB_APP_PENGAJUAN_DI_SINI";
 
   // ---------- Util ----------
   const $ = (id) => document.getElementById(id);
@@ -362,7 +361,7 @@
 
   function pesanError(kode) {
     switch (kode) {
-      case "AKSES_DITOLAK": return "Akses ditolak oleh server. Periksa izin akun atau kode akses cadangan.";
+      case "AKSES_DITOLAK": return "Kode akses salah.";
       case "TERKUNCI": return "Terlalu banyak percobaan salah. Coba lagi sekitar 10 menit lagi.";
       case "KODE_BELUM_DIATUR": return "Kode akses di Apps Script belum diatur (KODE_AKSES masih bawaan).";
       default: return kode || "Terjadi kesalahan.";
@@ -394,16 +393,15 @@
     sel: {},
     edit: null,
     batchDimuat: false,
-    teksWA: "",
-    userEmail: ""
+    teksWA: ""
   };
   let pin = "";
   try { pin = sessionStorage.getItem("pengajuanPin") || ""; } catch (_) {}
 
-  // ---------- Gerbang verifikasi cadangan ----------
+  // ---------- Gerbang kode akses ----------
   function tampilGerbang(pesan) {
     $("gerbang").hidden = false;
-    $("pin").value = pin || "";
+    $("pin").value = "";
     const p = $("pesanGerbang");
     p.textContent = pesan || "";
     p.hidden = !pesan;
@@ -412,23 +410,19 @@
   function keluarKarenaAkses() {
     pin = "";
     try { sessionStorage.removeItem("pengajuanPin"); } catch (_) {}
-    tampilGerbang("Akses ditolak. Masukkan kode akses cadangan bila diperlukan.");
+    tampilGerbang("Kode akses tidak valid. Masuk lagi.");
   }
 
   $("formGerbang").addEventListener("submit", async (e) => {
     e.preventDefault();
     const v = $("pin").value.trim();
+    if (!v) return;
     const btn = $("btnMasuk");
     btn.disabled = true; btn.textContent = "MEMERIKSA...";
     pin = v;
     try {
-      const res = await panggil("ping");
-      if (res && res.email) state.userEmail = res.email;
-      if (pin) {
-        try { sessionStorage.setItem("pengajuanPin", pin); } catch (_) {}
-      } else {
-        try { sessionStorage.removeItem("pengajuanPin"); } catch (_) {}
-      }
+      await panggil("ping");
+      try { sessionStorage.setItem("pengajuanPin", pin); } catch (_) {}
       $("gerbang").hidden = true;
       muatDaftar();
     } catch (err) {
@@ -436,23 +430,6 @@
       tampilGerbang(err.message);
     } finally {
       btn.disabled = false; btn.textContent = "MASUK";
-    }
-  });
-
-  $("btnLewatiGerbang").addEventListener("click", async () => {
-    pin = "";
-    try { sessionStorage.removeItem("pengajuanPin"); } catch (_) {}
-    const btn = $("btnLewatiGerbang");
-    btn.disabled = true;
-    try {
-      const res = await panggil("ping");
-      if (res && res.email) state.userEmail = res.email;
-      $("gerbang").hidden = true;
-      muatDaftar();
-    } catch (err) {
-      tampilGerbang(err.message);
-    } finally {
-      btn.disabled = false;
     }
   });
 
@@ -480,9 +457,7 @@
         reject(new Error(pesanError(kode)));
       };
       s.onerror = () => { bersih(); reject(new Error("Tidak bisa menghubungi server.")); };
-      const queryObj = Object.assign({ action: action, callback: nama, t: Date.now() }, params || {});
-      if (pin) queryObj.kode = pin;
-      const q = new URLSearchParams(queryObj);
+      const q = new URLSearchParams(Object.assign({ action: action, kode: pin, callback: nama, t: Date.now() }, params || {}));
       s.src = SCRIPT_URL + "?" + q.toString();
       document.head.appendChild(s);
     });
@@ -507,7 +482,7 @@
         f.appendChild(i);
       };
       tambah("aksi", aksi);
-      if (pin) tambah("kode", pin);
+      tambah("kode", pin);
       tambah("reqId", reqId);
       tambah("payload", JSON.stringify(payload));
       document.body.appendChild(f);
@@ -665,8 +640,7 @@
 
       isiDaftarFilter();
       renderBaru();
-      const infoAkun = state.userEmail ? " (" + state.userEmail + ")" : "";
-      setStatus("statusBaru", state.items.length + " data UNFINISHED dimuat" + infoAkun + ".", "ok");
+      setStatus("statusBaru", state.items.length + " data UNFINISHED dimuat.", "ok");
     } catch (e) {
       setStatus("statusBaru", e.message, "err");
     } finally {
@@ -1075,16 +1049,16 @@
     }
   });
 
-  // ---------- Mulai (langsung coba akses tanpa mewajibkan PIN di awal) ----------
+  // ---------- Mulai ----------
   buatHead($("tblBaru"));
   buatHead($("tblEdit"));
   (async function mulai() {
+    if (!pin) { tampilGerbang(""); return; }
     try {
-      const res = await panggil("ping");
-      if (res && res.email) state.userEmail = res.email;
-      $("gerbang").hidden = true;
+      await panggil("ping");
       muatDaftar();
     } catch (err) {
+      pin = "";
       tampilGerbang(err.message);
     }
   })();
