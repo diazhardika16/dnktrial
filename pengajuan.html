@@ -154,6 +154,10 @@
   .tbl-review th { background: #f3f3f3; position: static; text-align: left; }
   .tbl-review tr.lebih td { background: #fff4ce; }
   .tbl-review tr.ubah td { background: #e3f0ff; }
+  .tbl-review tr.baru td { background: #e4f5e4; }
+  .tbl-wrap.sedang { max-height: 52vh; }
+  details.card > summary { cursor: pointer; }
+  details.card:not([open]) > summary.judul-merah { margin-bottom: -12px; }
   .tbl-review .sub td { font-weight: 700; background: #fafafa; }
   .total-besar { margin: 14px 0 4px; padding: 10px 12px; background: var(--red); color: #fff; font-weight: 700; font-size: 15px; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
   .dialog-aksi { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
@@ -300,6 +304,48 @@
         </table>
       </div>
 
+      <details class="card" id="detTambah" open>
+        <summary class="judul-merah">TAMBAH DATA DARI PENGAJUAN BARU (status UNFINISHED)</summary>
+        <div class="filter-grid">
+          <div>
+            <label class="fl" for="tEvent">Nama Event / Tagging</label>
+            <input id="tEvent" type="text" list="listEvent" autocomplete="off" placeholder="Semua event">
+          </div>
+          <div>
+            <label class="fl" for="tDari">Dari Tanggal</label>
+            <input id="tDari" type="date">
+          </div>
+          <div>
+            <label class="fl" for="tSampai">Sampai Tanggal</label>
+            <input id="tSampai" type="date">
+          </div>
+          <div>
+            <label class="fl" for="tVendor">Nama Vendor</label>
+            <input id="tVendor" type="text" list="listVendor" autocomplete="off" placeholder="Semua vendor">
+          </div>
+          <div>
+            <label class="fl" for="tSort">Sort Berdasarkan</label>
+            <select id="tSort">
+              <option value="event">Nama Event / Tagging</option>
+              <option value="tanggal">Tanggal Input</option>
+              <option value="vendor">Nama Vendor</option>
+              <option value="kekurangan">Kekurangan (terbesar)</option>
+            </select>
+          </div>
+          <div class="fbtn">
+            <button type="button" class="btn btn-alt" id="tReset">Reset filter</button>
+            <button type="button" class="btn btn-alt" id="tMuat">Muat ulang data</button>
+          </div>
+        </div>
+        <div id="tInfo" class="pesan info" role="status" aria-live="polite">Memuat...</div>
+        <div class="tbl-wrap sedang">
+          <table id="tblTambah">
+            <thead></thead>
+            <tbody id="tbTambah"></tbody>
+          </table>
+        </div>
+      </details>
+
       <div class="aksi-bar">
         <div class="kiri"><b id="infoUbah">0 baris diubah</b></div>
         <div class="btns">
@@ -346,7 +392,7 @@
   "use strict";
 
   // URL Web App Google Apps Script (proyek Pengajuan)
-  const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzlMBbzpT5t5P4x_1f6OrnptVMSpAWhRW0urYV5OQWhJ-lO4h_xCOkC7YgIVzqis7jj/exec";
+  const SCRIPT_URL = "PASTE_URL_WEB_APP_PENGAJUAN_DI_SINI";
 
   // ---------- Util ----------
   const $ = (id) => document.getElementById(id);
@@ -391,6 +437,7 @@
     tampil: [],
     opsi: { pengajuan: [], rekening: [] },
     sel: {},
+    selTambah: {},
     edit: null,
     batchDimuat: false,
     teksWA: ""
@@ -632,6 +679,7 @@
       state.opsi = res.opsi || { pengajuan: [], rekening: [] };
       const ada = new Set(state.items.map((x) => String(x.id)));
       Object.keys(state.sel).forEach((k) => { if (!ada.has(k)) delete state.sel[k]; });
+      Object.keys(state.selTambah).forEach((k) => { if (!ada.has(k)) delete state.selTambah[k]; });
 
       const w = res.peringatan || [];
       const box = $("peringatan");
@@ -639,7 +687,8 @@
       else box.hidden = true;
 
       isiDaftarFilter();
-      renderBaru();
+      tarikBaru.render();
+      tarikTambah.render();
       setStatus("statusBaru", state.items.length + " data UNFINISHED dimuat.", "ok");
     } catch (e) {
       setStatus("statusBaru", e.message, "err");
@@ -648,35 +697,71 @@
     }
   }
 
-  function renderBaru() {
-    const fe = $("fEvent").value.trim().toLowerCase();
-    const fv = $("fVendor").value.trim().toLowerCase();
-    const dari = $("fDari").value;
-    const sampai = $("fSampai").value;
-    const daftar = state.items.filter((it) =>
-      (!fe || it.namaEvent.toLowerCase().indexOf(fe) > -1) &&
-      (!fv || it.vendor.toLowerCase().indexOf(fv) > -1) &&
-      (!dari || it.tglInput >= dari) &&
-      (!sampai || it.tglInput <= sampai)
-    );
-    const s = $("fSort").value;
-    daftar.sort((a, b) => {
-      if (s === "tanggal") return a.tglInput < b.tglInput ? -1 : a.tglInput > b.tglInput ? 1 : 0;
-      if (s === "vendor") return a.vendor.localeCompare(b.vendor, "id");
-      if (s === "kekurangan") return b.kekurangan - a.kekurangan;
-      return a.namaEvent.localeCompare(b.namaEvent, "id") || (a.tglInput < b.tglInput ? -1 : 1);
+  // Daftar "tarik data" (filter + tabel pilihan): dipakai di Pengajuan Baru dan di Edit Pengajuan
+  function buatTarik(cfg) {
+    let tampil = [];
+    const el = (k) => $(cfg.ids[k]);
+
+    function render() {
+      const fe = el("event").value.trim().toLowerCase();
+      const fv = el("vendor").value.trim().toLowerCase();
+      const dari = el("dari").value;
+      const sampai = el("sampai").value;
+      const daftar = state.items.filter((it) =>
+        (!cfg.exclude || !cfg.exclude(it)) &&
+        (!fe || it.namaEvent.toLowerCase().indexOf(fe) > -1) &&
+        (!fv || it.vendor.toLowerCase().indexOf(fv) > -1) &&
+        (!dari || it.tglInput >= dari) &&
+        (!sampai || it.tglInput <= sampai)
+      );
+      const s = el("sort").value;
+      daftar.sort((a, b) => {
+        if (s === "tanggal") return a.tglInput < b.tglInput ? -1 : a.tglInput > b.tglInput ? 1 : 0;
+        if (s === "vendor") return a.vendor.localeCompare(b.vendor, "id");
+        if (s === "kekurangan") return b.kekurangan - a.kekurangan;
+        return a.namaEvent.localeCompare(b.namaEvent, "id") || (a.tglInput < b.tglInput ? -1 : 1);
+      });
+      tampil = daftar;
+      renderBaris($(cfg.tbody), daftar, (it) => {
+        const sel = cfg.sel();
+        if (!sel[it.id]) sel[it.id] = { pengajuan: "", nominal: 0, rekening: "", auto: false };
+        return sel[it.id];
+      }, cfg.onChange);
+      cfg.onChange();
+    }
+
+    ["event", "vendor", "dari", "sampai", "sort"].forEach((k) => {
+      el(k).addEventListener("input", render);
+      el(k).addEventListener("change", render);
     });
-    state.tampil = daftar;
-    renderBaris($("tbBaru"), daftar, (it) => {
-      if (!state.sel[it.id]) state.sel[it.id] = { pengajuan: "", nominal: 0, rekening: "", auto: false };
-      return state.sel[it.id];
-    }, hitungBaru);
-    hitungBaru();
+    el("reset").addEventListener("click", () => {
+      el("event").value = ""; el("vendor").value = ""; el("dari").value = ""; el("sampai").value = "";
+      el("sort").value = "event";
+      render();
+    });
+    return { render: render, tampil: () => tampil };
   }
+
+  const tarikBaru = buatTarik({
+    ids: { event: "fEvent", vendor: "fVendor", dari: "fDari", sampai: "fSampai", sort: "fSort", reset: "btnResetFilter" },
+    tbody: "tbBaru",
+    sel: () => state.sel,
+    onChange: () => hitungBaru()
+  });
+
+  // Di Edit Pengajuan: data yang sudah ada di pengajuan yang sedang diedit tidak ditampilkan lagi
+  const tarikTambah = buatTarik({
+    ids: { event: "tEvent", vendor: "tVendor", dari: "tDari", sampai: "tSampai", sort: "tSort", reset: "tReset" },
+    tbody: "tbTambah",
+    sel: () => state.selTambah,
+    exclude: (it) => !!state.edit && state.edit.items.some((x) => x.kodeUnik === it.kodeUnik),
+    onChange: () => hitungTambah()
+  });
 
   function hitungBaru() {
     let deal = 0, sudah = 0, kurang = 0;
-    state.tampil.forEach((it) => { deal += it.nominalDeal; sudah += it.sudahTransaksi; kurang += it.kekurangan; });
+    const tampil = tarikBaru.tampil();
+    tampil.forEach((it) => { deal += it.nominalDeal; sudah += it.sudahTransaksi; kurang += it.kekurangan; });
     let diajukan = 0, n = 0;
     Object.keys(state.sel).forEach((k) => {
       const r = state.sel[k];
@@ -686,22 +771,24 @@
     $("sSudah").textContent = rp(sudah);
     $("sKurang").textContent = rp(kurang);
     $("sAjuan").textContent = rp(diajukan);
-    $("jumlahTampil").textContent = state.tampil.length + " dari " + state.items.length + " data";
+    $("jumlahTampil").textContent = tampil.length + " dari " + state.items.length + " data";
     $("infoPilih").textContent = n + " item dipilih";
     $("btnAjukan").disabled = n === 0;
   }
 
-  ["fEvent", "fVendor", "fDari", "fSampai", "fSort"].forEach((id) => {
-    $(id).addEventListener("input", renderBaru);
-    $(id).addEventListener("change", renderBaru);
-  });
-  $("btnResetFilter").addEventListener("click", () => {
-    $("fEvent").value = ""; $("fVendor").value = ""; $("fDari").value = ""; $("fSampai").value = "";
-    $("fSort").value = "event";
-    renderBaru();
-  });
+  function hitungTambah() {
+    let n = 0, total = 0;
+    Object.keys(state.selTambah).forEach((k) => {
+      const r = state.selTambah[k];
+      if (r.pengajuan) { n++; total += r.nominal || 0; }
+    });
+    $("tInfo").textContent = tarikTambah.tampil().length + " data tersedia (yang sudah ada di pengajuan ini disembunyikan) · " + n + " dipilih untuk ditambahkan (" + rp(total) + ")";
+    hitungEdit();
+  }
+
   $("btnMuat").addEventListener("click", muatDaftar);
-  $("btnResetPilihan").addEventListener("click", () => { state.sel = {}; renderBaru(); });
+  $("tMuat").addEventListener("click", muatDaftar);
+  $("btnResetPilihan").addEventListener("click", () => { state.sel = {}; tarikBaru.render(); });
 
   function validasi(daftar) {
     const galat = [];
@@ -759,7 +846,7 @@
       grup.get(k).push(x);
     });
 
-    let total = 0, no = 1, lebih = 0, ubah = 0;
+    let total = 0, no = 1, lebih = 0, ubah = 0, baru = 0;
     grup.forEach((arr, rek) => {
       const h = document.createElement("h3");
       h.textContent = "REKENING: " + rek;
@@ -777,7 +864,8 @@
         const nom = x.rec.nominal || 0;
         sub += nom; total += nom;
         const tr = document.createElement("tr");
-        if (x.berubah) { tr.className = "ubah"; ubah++; }
+        if (x.baru) { tr.className = "baru"; baru++; }
+        else if (x.berubah) { tr.className = "ubah"; ubah++; }
         if (!batal(x.rec.pengajuan) && nom > x.it.kekurangan + 0.5) { tr.className = "lebih"; lebih++; }
         tr.appendChild(td(no++));
         tr.appendChild(td(x.it.namaEvent, "wrap"));
@@ -808,6 +896,7 @@
 
     let info = daftar.length + " item · " + grup.size + " rekening";
     if (ubah) info += " · " + ubah + " baris diubah (biru muda)";
+    if (baru) info += " · " + baru + " data baru ditambahkan (hijau muda)";
     if (lebih) info += " · " + lebih + " baris nominalnya melebihi kekurangan (kuning), periksa kembali";
     $("infoReview").textContent = info;
     $("infoReview").className = "pesan " + (lebih ? "warn" : "info");
@@ -925,6 +1014,13 @@
       tambah(kini, it.rec.rekening || "Tanpa Rekening", it.rec.nominal);
       if (it.rec.pengajuan !== it.asli.pengajuan || (it.rec.nominal || 0) !== (it.asli.nominal || 0) || it.rec.rekening !== it.asli.rekening) berubah++;
     });
+    let ditambah = 0;
+    Object.keys(state.selTambah).forEach((k) => {
+      const r = state.selTambah[k];
+      if (!r.pengajuan) return;
+      ditambah++;
+      tambah(kini, r.rekening || "Tanpa Rekening", r.nominal);
+    });
     const semua = Array.from(new Set(Array.from(awal.keys()).concat(Array.from(kini.keys()))));
     const tb = $("tbRekapEdit");
     tb.innerHTML = "";
@@ -948,8 +1044,8 @@
     tr.style.fontWeight = "700";
     tb.appendChild(tr);
 
-    $("infoUbah").textContent = berubah + " baris diubah";
-    $("btnTerapkan").disabled = berubah === 0;
+    $("infoUbah").textContent = berubah + " baris diubah · " + ditambah + " data ditambahkan";
+    $("btnTerapkan").disabled = (berubah + ditambah) === 0;
   }
 
   function renderEdit() {
@@ -959,7 +1055,7 @@
     buatHead($("tblEdit"));
     $("infoBatch").textContent = e.code + " · " + e.items.length + " baris · " + tglID(e.tanggal);
     renderBaris($("tbEdit"), e.items, (it) => it.rec, hitungEdit);
-    hitungEdit();
+    tarikTambah.render();
   }
 
   async function muatBatch(kode) {
@@ -978,6 +1074,7 @@
           asli: { pengajuan: it.pengajuan, nominal: it.nominal, rekening: it.rekening }
         }))
       };
+      state.selTambah = {};
       renderEdit();
       setStatus("statusEdit", "", "");
     } catch (e) {
@@ -999,26 +1096,38 @@
       berubah: it.rec.pengajuan !== it.asli.pengajuan || (it.rec.nominal || 0) !== (it.asli.nominal || 0) || it.rec.rekening !== it.asli.rekening
     }));
     const diubah = daftar.filter((x) => x.berubah);
-    if (!diubah.length) { setStatus("statusEdit", "Belum ada perubahan.", "info"); return; }
-    const galat = validasi(daftar);
+    const baru = [];
+    state.items.forEach((it) => {
+      const r = state.selTambah[it.id];
+      if (r && r.pengajuan) baru.push({ it: it, rec: r, baru: true });
+    });
+    if (!diubah.length && !baru.length) { setStatus("statusEdit", "Belum ada perubahan.", "info"); return; }
+    const semua = daftar.concat(baru);
+    const galat = validasi(semua);
     if (galat.length) {
       setStatusList("statusEdit", "Lengkapi dulu sebelum menerapkan:", galat, "err");
       return;
     }
     setStatus("statusEdit", "", "");
-    bukaReview("Konfirmasi Perubahan " + e.code, daftar, "Terapkan Perubahan", async () => {
+    bukaReview("Konfirmasi Perubahan " + e.code, semua, "Terapkan Perubahan", async () => {
       const res = await kirimPost("edit", {
         code: e.code,
         items: diubah.map((x) => ({
           row: x.it.row, kodeUnik: x.it.kodeUnik,
           pengajuan: x.rec.pengajuan, nominal: x.rec.nominal, rekening: x.rec.rekening
+        })),
+        tambah: baru.map((x) => ({
+          id: x.it.id, kodeUnik: x.it.kodeUnik,
+          pengajuan: x.rec.pengajuan, nominal: x.rec.nominal, rekening: x.rec.rekening
         }))
       });
       tutupReview();
+      state.selTambah = {};
       bukaHasil("PERUBAHAN DITERAPKAN", res);
       state.batchDimuat = false;
       muatBatch(e.code);
       muatBatches();
+      muatDaftar();
     });
   });
 
@@ -1036,6 +1145,7 @@
     try {
       const res = await kirimPost("hapus", { code: e.code });
       state.edit = null;
+      state.selTambah = {};
       renderEdit();
       $("inCari").value = "";
       setStatus("statusEdit", "Pengajuan " + e.code + " dihapus (" + res.jumlah + " baris).", "ok");
@@ -1052,6 +1162,7 @@
   // ---------- Mulai ----------
   buatHead($("tblBaru"));
   buatHead($("tblEdit"));
+  buatHead($("tblTambah"));
   (async function mulai() {
     if (!pin) { tampilGerbang(""); return; }
     try {
