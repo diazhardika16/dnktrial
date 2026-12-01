@@ -139,7 +139,7 @@
     background: rgba(0, 0, 0, .55);
     display: flex; align-items: center; justify-content: center; padding: 16px;
   }
-  #gerbang { z-index: 100; background: rgba(0, 0, 0, .8); }
+  #gerbang { z-index: 100; background: rgba(0, 0, 0, .8); top: var(--tinggi-menu, 0px); }
   #ovHasil { z-index: 70; }
   .dialog {
     width: 100%; max-width: 980px; max-height: 92vh; overflow: auto;
@@ -181,6 +181,7 @@
 </style>
 </head>
 <body>
+<script src="menu.js"></script>
 
 <!-- Gerbang kode akses -->
 <div id="gerbang" class="overlay" hidden>
@@ -392,7 +393,7 @@
   "use strict";
 
   // URL Web App Google Apps Script (proyek Pengajuan)
-  const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzlMBbzpT5t5P4x_1f6OrnptVMSpAWhRW0urYV5OQWhJ-lO4h_xCOkC7YgIVzqis7jj/exec";
+  const SCRIPT_URL = "PASTE_URL_WEB_APP_PENGAJUAN_DI_SINI";
 
   // ---------- Util ----------
   const $ = (id) => document.getElementById(id);

@@ -20,7 +20,7 @@
   * { box-sizing: border-box; }
   body {
     margin: 0;
-    padding: 24px 12px 48px;
+    padding: 0 12px 48px;
     background: #f1f1f1;
     color: var(--ink);
     font-family: Arial, Helvetica, sans-serif;
@@ -31,7 +31,7 @@
   /* Tata letak: form di kiri, log di kanan (turun ke bawah di layar sempit) */
   .layout {
     max-width: 1420px;
-    margin: 0 auto;
+    margin: 20px auto 0;
     display: flex;
     flex-wrap: wrap;
     gap: 20px;
@@ -214,6 +214,7 @@
 </style>
 </head>
 <body>
+<script src="menu.js"></script>
 <div class="layout">
 
   <div class="sheet">
@@ -293,7 +294,7 @@
         <label for="sph">Upload Drive link SPH</label><span class="colon">:</span>
         <div>
           <input id="sph" type="file" accept=".png,.jpg,.jpeg,.pdf,image/png,image/jpeg,application/pdf">
-          <div class="hint">Format PNG, JPG, atau PDF. Maksimal 5 MB.</div>
+          <div class="hint">Opsional. Format PNG, JPG, atau PDF. Maksimal 5 MB.</div>
         </div>
       </div>
 
@@ -674,8 +675,8 @@
 
     const file = fileInput.files[0];
     if (file && file.size > MAX_FILE_MB * 1024 * 1024) {
-    showStatus("err", "Ukuran file melebihi " + MAX_FILE_MB + " MB. Kecilkan file lalu coba lagi.");
-    return;
+      showStatus("err", "Ukuran file melebihi " + MAX_FILE_MB + " MB. Kecilkan file lalu coba lagi.");
+      return;
     }
 
     // Nama event harus dipilih dari daftar Master Data (jika daftar berhasil dimuat)
@@ -720,9 +721,11 @@
       data.set("rekening", rekap.rekening);
       data.set("pemilik", rekap.pemilik);
       data.set("website", form.website.value);
-      data.set("fileName", file ? file.name : "");
-      data.set("fileType", file ? file.type : "");
-      data.set("fileData", file ? await readFileAsBase64(file) : "");
+      if (file) {
+        data.set("fileName", file.name);
+        data.set("fileType", file.type);
+        data.set("fileData", await readFileAsBase64(file));
+      }
 
       const kode = await kirimViaForm(Object.fromEntries(data));
       rekap.kode = kode;
