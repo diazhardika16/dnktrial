@@ -10,7 +10,8 @@
   var MENU = [
     { nama: "Input Data", href: "form-dealing.html", alias: ["", "index.html"] },
     { nama: "Pengajuan", href: "pengajuan.html" },
-    { nama: "Proses Transaksi", href: "proses.html" }
+    { nama: "Proses Transaksi", href: "proses.html" },
+    { nama: "Rekonsiliasi", href: "rekonsiliasi.html" }
   ];
   var MEREK = "DNK GROUP";
 
