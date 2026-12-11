@@ -93,6 +93,15 @@
   .tbl-ringkas tfoot td { font-weight: 700; background: #fafafa; }
   .naik { color: #b03a00; font-weight: 700; }
   .turun { color: #0b6b2e; font-weight: 700; }
+  .koran-isi { padding: 10px 12px 14px; }
+  .koran-aksi { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; margin: 8px 0; }
+  .koran-tombol { display: flex; flex-wrap: wrap; gap: 8px; }
+  td.aksi { white-space: nowrap; }
+  .kecil-btn { padding: 4px 10px; font-size: 12px; margin-right: 4px; }
+  input.buka { width: 150px; max-width: 100%; text-align: right; padding: 5px 6px; border: 1px solid #888; font: inherit; }
+  td.tebal { font-weight: 700; }
+  #catKoran:empty { display: none; }
+  #catKoran p { margin: 2px 0; }
   .bar-bawah { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; margin-top: 8px; color: var(--muted); }
 
   /* Gerbang */
@@ -238,6 +247,33 @@
     </div>
   </section>
 
+  <!-- ===== REKENING KORAN ===== -->
+  <section class="card" aria-label="Rekening koran">
+    <div class="kepala-card biru">REKENING KORAN &mdash; EKSPOR PDF &amp; EXCEL</div>
+    <div class="koran-isi">
+      <p class="kecil">Satu rekening koran untuk tiap rekening yang tertarik. Memakai filter <b>Rekening</b>, <b>Dari Tanggal</b>, dan <b>Sampai Tanggal</b>. Transaksi urut dari terbaru ke terlama. Saldo = Saldo Awal + Debet &minus; Kredit. Saldo Awal = Saldo Pembukaan (isi di tabel, opsional) + semua transaksi sebelum Dari Tanggal.</p>
+      <div id="catKoran" class="pesan warn" style="font-weight:400"></div>
+      <div class="koran-aksi">
+        <span id="infoKoran" role="status" aria-live="polite"></span>
+        <span class="koran-tombol">
+          <button type="button" class="btn btn-merah" id="btnExcelSemua">Unduh Excel (semua rekening)</button>
+          <button type="button" class="btn btn-merah" id="btnPdfSemua">Unduh PDF (semua rekening)</button>
+        </span>
+      </div>
+      <div class="tbl-wrap tbl-ringkas">
+        <table>
+          <thead>
+            <tr>
+              <th>Rekening</th><th class="num">Transaksi</th><th class="num">Saldo Pembukaan</th><th class="num">Saldo Awal</th>
+              <th class="num">Total Debet</th><th class="num">Total Kredit</th><th class="num">Saldo Akhir</th><th>Unduh</th>
+            </tr>
+          </thead>
+          <tbody id="tbKoran"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
   <!-- ===== TABEL DATA ===== -->
   <section class="card" aria-label="Tabel data">
     <div class="kepala-card biru">DATA TRANSAKSI</div>
@@ -378,8 +414,8 @@
       const res = await panggil("data");
       const tag = res.tagging || [];
       const sum = res.sumberDana || [];
-      state.rows = (res.rows || []).map((r) => {
-        const o = { tgl: r[0], ket: r[1], tag: tag[r[2]] || "", no: r[3], sum: sum[r[4]] || "", d: r[5] || 0, k: r[6] || 0 };
+      state.rows = (res.rows || []).map((r, idx) => {
+        const o = { tgl: r[0], ket: r[1], tag: tag[r[2]] || "", no: r[3], sum: sum[r[4]] || "", d: r[5] || 0, k: r[6] || 0, i: idx };
         o.ketL = o.ket.toLowerCase();
         o.tagL = o.tag.toLowerCase();
         o.hay = (o.ketL + " " + o.tagL + " " + String(o.no).toLowerCase() + " " + o.sum.toLowerCase());
@@ -731,6 +767,8 @@
       tr.appendChild(c); tb.appendChild(tr);
     }
 
+    renderKoran();
+
     // tabel data
     state.tampil = $("fUrutan").value === "keatas" ? rows.slice().reverse() : rows;
     state.jumlahTampil = 0;
@@ -780,6 +818,549 @@
     render();
   });
   $("btnMuat").addEventListener("click", muatData);
+
+  // =====================================================================
+  //  REKENING KORAN  (ekspor PDF & Excel, dibuat langsung di browser)
+  //  Saldo = Saldo awal + Debet - Kredit. Urutan dokumen: terbaru -> terlama.
+  // =====================================================================
+  const KUNCI_PEMBUKAAN = "rekonPembukaan";
+  let pembukaan = {};
+  try { pembukaan = JSON.parse(localStorage.getItem(KUNCI_PEMBUKAAN) || "{}") || {}; } catch (_) { pembukaan = {}; }
+  function simpanPembukaan() { try { localStorage.setItem(KUNCI_PEMBUKAAN, JSON.stringify(pembukaan)); } catch (_) {} }
+
+  // Uang disimpan dalam sen (bilangan bulat) agar jumlah tidak bergeser karena pembulatan.
+  function sen(x) { return Math.round((Number(x) || 0) * 100); }
+  function fmtSen(c) {
+    const neg = c < 0; c = Math.abs(c);
+    const bulat = Math.floor(c / 100), kecil = c % 100;
+    return (neg ? "-" : "") + String(bulat).replace(/\B(?=(\d{3})+(?!\d))/g, ".") + "," + (kecil < 10 ? "0" : "") + kecil;
+  }
+  function parseUangSen(t) {
+    let s = String(t == null ? "" : t).trim().replace(/^rp\.?/i, "").replace(/\s/g, "");
+    if (!s) return 0;
+    if (!/^[-(]?[\d.,]+\)?$/.test(s)) return null;
+    const neg = s.charAt(0) === "-" || s.charAt(0) === "(";
+    s = s.replace(/[^\d.,]/g, "");
+    const t1 = s.lastIndexOf("."), k1 = s.lastIndexOf(",");
+    if (t1 > -1 && k1 > -1) s = t1 > k1 ? s.replace(/,/g, "") : s.replace(/\./g, "").replace(",", ".");
+    else if (k1 > -1) s = (s.split(",").length === 2 && /,\d{1,2}$/.test(s)) ? s.replace(",", ".") : s.replace(/,/g, "");
+    else if (t1 > -1) s = (s.split(".").length === 2 && /\.\d{1,2}$/.test(s)) ? s : s.replace(/\./g, "");
+    const n = parseFloat(s);
+    if (!isFinite(n) || Math.abs(n) >= 1e13) return null;
+    return Math.round((neg ? -n : n) * 100);
+  }
+  function tglId(iso) { return iso ? iso.slice(8, 10) + "/" + iso.slice(5, 7) + "/" + iso.slice(0, 4) : ""; }
+  function stempel() {
+    const d = new Date();
+    return pad(d.getDate()) + "/" + pad(d.getMonth() + 1) + "/" + d.getFullYear() + " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
+  }
+  function periodeTeks(dari, sampai, awal, akhir) {
+    if (dari && sampai) return tglId(dari) + " s.d. " + tglId(sampai);
+    if (dari) return "Sejak " + tglId(dari) + (akhir ? " s.d. " + tglId(akhir) : "");
+    if (sampai) return (awal ? tglId(awal) + " " : "Awal data ") + "s.d. " + tglId(sampai);
+    return "Semua tanggal" + (awal ? " (" + tglId(awal) + " s.d. " + tglId(akhir) + ")" : "");
+  }
+
+  // Hitung rekening koran per rekening. Hanya filter Rekening, Dari dan Sampai Tanggal yang dipakai.
+  function hitungKoran() {
+    const rekPilih = $("fRekening").value;
+    const dari = $("fDari").value, sampai = $("fSampai").value;
+    const grup = new Map();
+    state.rows.forEach((r) => {
+      if (rekPilih && r.sum !== rekPilih) return;
+      let g = grup.get(r.sum);
+      if (!g) { g = []; grup.set(r.sum, g); }
+      g.push(r);
+    });
+    const hasil = [];
+    grup.forEach((arr, nama) => {
+      arr.sort((a, b) => (a.tgl < b.tgl ? -1 : a.tgl > b.tgl ? 1 : a.i - b.i));
+      const buka = pembukaan[nama] || 0;
+      let saldo = buka;
+      const baris = [];
+      let dC = 0, kC = 0;
+      arr.forEach((r) => {
+        const d = sen(r.d), k = sen(r.k);
+        if (dari && r.tgl < dari) { saldo += d - k; return; }
+        if (sampai && r.tgl > sampai) return;
+        if (baris.length === 0) baris.awalC = saldo;
+        saldo += d - k; dC += d; kC += k;
+        baris.push({ tgl: r.tgl, no: r.no, ket: r.ket, tag: r.tag, dC: d, kC: k, sC: saldo });
+      });
+      if (!baris.length && !rekPilih) return;
+      const awalC = baris.length ? baris.awalC : saldo;
+      const urut = baris.slice().reverse();                // terbaru -> terlama
+      hasil.push({
+        kunci: nama, rek: nama || "(Tanpa rekening)", bukaC: buka, awalC: awalC, dC: dC, kC: kC,
+        akhirC: awalC + dC - kC, n: baris.length, rows: urut,
+        tglAwal: baris.length ? baris[0].tgl : "", tglAkhir: baris.length ? baris[baris.length - 1].tgl : "",
+        dari: dari, sampai: sampai
+      });
+    });
+    hasil.sort((a, b) => a.rek.localeCompare(b.rek, "id"));
+    return hasil;
+  }
+
+  // ---------- Kartu rekening koran di halaman ----------
+  function renderKoran() {
+    const daftar = hitungKoran();
+    state.koran = daftar;
+    const tb = $("tbKoran");
+    tb.innerHTML = "";
+    const aktif = $("fCari").value.trim() || $("fTagging").value.trim();
+    const cat = [];
+    if (aktif) cat.push("Kata Pencarian / Tagging sedang terisi dan tidak dipakai di rekening koran, supaya saldo berjalan tetap benar.");
+    if (!$("fDari").value) cat.push("Dari Tanggal kosong: saldo awal = Saldo Pembukaan yang Anda isi (nol bila kosong), lalu semua transaksi dihitung dari awal data.");
+    $("catKoran").innerHTML = "";
+    cat.forEach((t) => { const p = document.createElement("p"); p.textContent = t; $("catKoran").appendChild(p); });
+    $("btnExcelSemua").disabled = $("btnPdfSemua").disabled = !daftar.length;
+    $("infoKoran").textContent = daftar.length ? daftar.length + " rekening, " + fmt(daftar.reduce((a, x) => a + x.n, 0)) + " transaksi" : "Tidak ada rekening untuk filter ini.";
+
+    daftar.forEach((x, i) => {
+      const tr = document.createElement("tr");
+      const td = (teks, kelas) => { const c = document.createElement("td"); c.textContent = teks; if (kelas) c.className = kelas; tr.appendChild(c); return c; };
+      td(x.rek);
+      td(fmt(x.n), "num");
+      const cb = document.createElement("td"); cb.className = "num";
+      const inp = document.createElement("input");
+      inp.type = "text"; inp.className = "buka"; inp.inputMode = "decimal"; inp.setAttribute("aria-label", "Saldo pembukaan " + x.rek);
+      inp.value = x.bukaC ? fmtSen(x.bukaC) : "";
+      inp.placeholder = "0,00";
+      inp.dataset.kunci = x.kunci;
+      cb.appendChild(inp); tr.appendChild(cb);
+      td(fmtSen(x.awalC), "num");
+      td(fmtSen(x.dC), "num");
+      td(fmtSen(x.kC), "num");
+      td(fmtSen(x.akhirC), "num tebal");
+      const ca = document.createElement("td"); ca.className = "aksi";
+      [["xlsx", "Excel"], ["pdf", "PDF"]].forEach((f) => {
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "btn btn-alt kecil-btn"; b.textContent = f[1];
+        b.dataset.i = i; b.dataset.f = f[0];
+        ca.appendChild(b);
+      });
+      tr.appendChild(ca);
+      tb.appendChild(tr);
+    });
+    if (!daftar.length) {
+      const tr = document.createElement("tr"); const c = document.createElement("td");
+      c.colSpan = 8; c.style.textAlign = "center"; c.textContent = "Tidak ada transaksi pada filter ini."; tr.appendChild(c); tb.appendChild(tr);
+    }
+  }
+
+  $("tbKoran").addEventListener("change", (e) => {
+    const inp = e.target;
+    if (!inp.classList || !inp.classList.contains("buka")) return;
+    const v = parseUangSen(inp.value);
+    if (v === null) { inp.value = ""; inp.focus(); return; }
+    if (v) pembukaan[inp.dataset.kunci] = v; else delete pembukaan[inp.dataset.kunci];
+    simpanPembukaan();
+    renderKoran();
+  });
+  $("tbKoran").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-f]");
+    if (!b) return;
+    ekspor([state.koran[Number(b.dataset.i)]], b.dataset.f);
+  });
+  $("btnExcelSemua").addEventListener("click", () => ekspor(state.koran, "xlsx"));
+  $("btnPdfSemua").addEventListener("click", () => ekspor(state.koran, "pdf"));
+
+  function namaFile(s) { return s.replace(/[^A-Za-z0-9 ._-]/g, " ").replace(/\s+/g, " ").trim().slice(0, 100); }
+  function ekspor(daftar, fmtFile) {
+    if (!daftar || !daftar.length || !daftar[0]) return;
+    const info = { dari: $("fDari").value, sampai: $("fSampai").value, cetak: stempel() };
+    const dasar = daftar.length === 1 ? "Rekening Koran " + daftar[0].rek : "Rekening Koran Semua Rekening";
+    const per = info.dari || info.sampai ? " " + (info.dari || "awal") + " sd " + (info.sampai || "akhir") : "";
+    try {
+      const data = fmtFile === "pdf" ? buatPdf(daftar, info) : buatXlsx(daftar, info);
+      const blob = new Blob([data], { type: fmtFile === "pdf" ? "application/pdf" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = namaFile(dasar + per) + "." + fmtFile;
+      document.body.appendChild(a); a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+    } catch (err) {
+      alert("Gagal membuat file: " + (err && err.message ? err.message : err));
+    }
+  }
+
+  // ---------- ZIP sederhana (tanpa kompresi) untuk .xlsx ----------
+  const TABEL_CRC = (function () {
+    const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+    return t;
+  })();
+  function crc32(u8) { let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = TABEL_CRC[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+  function buatZip(files) {
+    const enc = new TextEncoder();
+    const bagian = [], pusat = [];
+    let offset = 0;
+    files.forEach((f) => {
+      const nama = enc.encode(f.name), data = typeof f.data === "string" ? enc.encode(f.data) : f.data;
+      const crc = crc32(data);
+      const lh = new DataView(new ArrayBuffer(30));
+      lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(8, 0, true);
+      lh.setUint16(10, 0, true); lh.setUint16(12, 0x21, true); lh.setUint32(14, crc, true);
+      lh.setUint32(18, data.length, true); lh.setUint32(22, data.length, true); lh.setUint16(26, nama.length, true); lh.setUint16(28, 0, true);
+      bagian.push(new Uint8Array(lh.buffer), nama, data);
+      const ch = new DataView(new ArrayBuffer(46));
+      ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true);
+      ch.setUint16(10, 0, true); ch.setUint16(12, 0, true); ch.setUint16(14, 0x21, true); ch.setUint32(16, crc, true);
+      ch.setUint32(20, data.length, true); ch.setUint32(24, data.length, true); ch.setUint16(28, nama.length, true);
+      ch.setUint32(42, offset, true);
+      pusat.push(new Uint8Array(ch.buffer), nama);
+      offset += 30 + nama.length + data.length;
+    });
+    let ukPusat = 0; pusat.forEach((p) => { ukPusat += p.length; });
+    const akhir = new DataView(new ArrayBuffer(22));
+    akhir.setUint32(0, 0x06054b50, true); akhir.setUint16(8, files.length, true); akhir.setUint16(10, files.length, true);
+    akhir.setUint32(12, ukPusat, true); akhir.setUint32(16, offset, true);
+    return new Blob(bagian.concat(pusat, [new Uint8Array(akhir.buffer)]));
+  }
+
+  // ---------- Excel (.xlsx) ----------
+  function buatXlsx(daftar, info) {
+    const esc = (s) => String(s == null ? "" : s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "")
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const hurufKol = (n) => { let s = ""; n++; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };
+    const serial = (iso) => (Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) - Date.UTC(1899, 11, 30)) / 86400000;
+    // gaya: 0 biasa, 1 judul, 2 tebal, 3 kepala tabel, 4 teks, 5 angka, 6 tanggal, 7 label total, 8 angka total, 9 bilangan total, 10 teks biasa
+    function Lembar(lebar) {
+      this.baris = {}; this.gabung = []; this.lebar = lebar; this.bekuBaris = 0;
+    }
+    Lembar.prototype.set = function (r, c, xml) { (this.baris[r] = this.baris[r] || {})[c] = xml; };
+    Lembar.prototype.teks = function (r, c, v, st) {
+      this.set(r, c, '<c r="' + hurufKol(c) + r + '" s="' + (st || 0) + '" t="inlineStr"><is><t xml:space="preserve">' + esc(v) + "</t></is></c>");
+    };
+    Lembar.prototype.angka = function (r, c, v, st) {
+      this.set(r, c, '<c r="' + hurufKol(c) + r + '" s="' + st + '"><v>' + v + "</v></c>");
+    };
+    Lembar.prototype.kosong = function (r, c, st) { this.set(r, c, '<c r="' + hurufKol(c) + r + '" s="' + st + '"/>'); };
+    Lembar.prototype.xml = function () {
+      let s = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">';
+      s += '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>';
+      s += '<sheetViews><sheetView workbookViewId="0" showGridLines="0">';
+      if (this.bekuBaris) s += '<pane ySplit="' + this.bekuBaris + '" topLeftCell="A' + (this.bekuBaris + 1) + '" activePane="bottomLeft" state="frozen"/>';
+      s += "</sheetView></sheetViews><sheetFormatPr defaultRowHeight=\"15\"/><cols>";
+      this.lebar.forEach((w, i) => { s += '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + w + '" customWidth="1"/>'; });
+      s += "</cols><sheetData>";
+      Object.keys(this.baris).map(Number).sort((a, b) => a - b).forEach((r) => {
+        s += '<row r="' + r + '">';
+        Object.keys(this.baris[r]).map(Number).sort((a, b) => a - b).forEach((c) => { s += this.baris[r][c]; });
+        s += "</row>";
+      });
+      s += "</sheetData>";
+      if (this.gabung.length) s += '<mergeCells count="' + this.gabung.length + '">' + this.gabung.map((m) => '<mergeCell ref="' + m + '"/>').join("") + "</mergeCells>";
+      s += '<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>';
+      return s;
+    };
+    const tulisBaris = (L, r, kolAwal, kolAkhir, st) => { for (let c = kolAwal; c <= kolAkhir; c++) L.kosong(r, c, st); };
+
+    const lembarList = [];   // {nama, lembar, judulBaris}
+    const dipakai = {};
+    function namaLembar(n) {
+      let s = String(n).replace(/[\\\/?*\[\]:']/g, " ").replace(/\s+/g, " ").trim().slice(0, 28) || "Rekening";
+      let u = s, k = 2;
+      while (dipakai[u.toLowerCase()]) { u = s.slice(0, 28 - String(k).length - 3) + " (" + k + ")"; k++; }
+      dipakai[u.toLowerCase()] = 1;
+      return u;
+    }
+    const ket = (x) => periodeTeks(info.dari, info.sampai, x.tglAwal, x.tglAkhir);
+
+    if (daftar.length > 1) {
+      const L = new Lembar([46, 16, 22, 22, 22, 22]);
+      dipakai["ringkasan"] = 1;
+      L.teks(1, 0, "RINGKASAN REKENING KORAN", 1); L.gabung.push("A1:F1");
+      L.teks(2, 0, "Periode", 2); L.teks(2, 1, periodeTeks(info.dari, info.sampai, "", ""), 10); L.gabung.push("B2:F2");
+      L.teks(3, 0, "Dicetak", 2); L.teks(3, 1, info.cetak, 10); L.gabung.push("B3:F3");
+      ["Rekening", "Jumlah Transaksi", "Saldo Awal", "Total Debet", "Total Kredit", "Saldo Akhir"].forEach((h, c) => L.teks(5, c, h, 3));
+      let r = 6, tn = 0, ta = 0, td = 0, tk = 0, tz = 0;
+      daftar.forEach((x) => {
+        L.teks(r, 0, x.rek, 4); L.angka(r, 1, x.n, 11);
+        L.angka(r, 2, x.awalC / 100, 5); L.angka(r, 3, x.dC / 100, 5); L.angka(r, 4, x.kC / 100, 5); L.angka(r, 5, x.akhirC / 100, 5);
+        tn += x.n; ta += x.awalC; td += x.dC; tk += x.kC; tz += x.akhirC; r++;
+      });
+      L.teks(r, 0, "TOTAL", 7); L.angka(r, 1, tn, 9); L.angka(r, 2, ta / 100, 8); L.angka(r, 3, td / 100, 8); L.angka(r, 4, tk / 100, 8); L.angka(r, 5, tz / 100, 8);
+      L.bekuBaris = 5;
+      lembarList.push({ nama: "Ringkasan", lembar: L, judulBaris: 5 });
+    }
+
+    daftar.forEach((x) => {
+      const L = new Lembar([13, 20, 52, 30, 19, 19, 21]);
+      L.teks(1, 0, "REKENING KORAN", 1); L.gabung.push("A1:G1");
+      L.teks(2, 0, "Rekening", 2); L.teks(2, 1, x.rek, 10); L.gabung.push("B2:G2");
+      L.teks(3, 0, "Periode", 2); L.teks(3, 1, ket(x), 10); L.gabung.push("B3:G3");
+      L.teks(4, 0, "Dicetak", 2); L.teks(4, 1, info.cetak, 10); L.gabung.push("B4:G4");
+      const ringkas = [["SALDO AWAL", x.awalC], ["TOTAL DEBET", x.dC], ["TOTAL KREDIT", x.kC], ["SALDO AKHIR", x.akhirC]];
+      ringkas.forEach((p, i) => {
+        const r = 6 + i;
+        L.teks(r, 0, p[0], 7); tulisBaris(L, r, 1, 2, 7); L.gabung.push("A" + r + ":C" + r);
+        L.angka(r, 3, p[1] / 100, 8);
+      });
+      L.teks(10, 0, "JUMLAH TRANSAKSI", 7); tulisBaris(L, 10, 1, 2, 7); L.gabung.push("A10:C10");
+      L.angka(10, 3, x.n, 9);
+      ["Tanggal", "No Transaksi", "Keterangan Transaksi", "Tagging Event", "Debet", "Kredit", "Saldo"].forEach((h, c) => L.teks(12, c, h, 3));
+      let r = 13;
+      x.rows.forEach((b) => {
+        L.angka(r, 0, serial(b.tgl), 6);
+        L.teks(r, 1, b.no, 4); L.teks(r, 2, b.ket, 4); L.teks(r, 3, b.tag, 4);
+        if (b.dC) L.angka(r, 4, b.dC / 100, 5); else L.kosong(r, 4, 5);
+        if (b.kC) L.angka(r, 5, b.kC / 100, 5); else L.kosong(r, 5, 5);
+        L.angka(r, 6, b.sC / 100, 5);
+        r++;
+      });
+      L.teks(r, 0, "TOTAL", 7); tulisBaris(L, r, 1, 3, 7); L.gabung.push("A" + r + ":D" + r);
+      L.angka(r, 4, x.dC / 100, 8); L.angka(r, 5, x.kC / 100, 8); L.angka(r, 6, x.akhirC / 100, 8);
+      L.bekuBaris = 12;
+      lembarList.push({ nama: namaLembar(x.rek), lembar: L, judulBaris: 12 });
+    });
+
+    const NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"';
+    const styles = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet ' + NS + '>' +
+      '<numFmts count="1"><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/></numFmts>' +
+      '<fonts count="3"><font><sz val="10"/><name val="Arial"/></font><font><b/><sz val="10"/><name val="Arial"/></font><font><b/><sz val="14"/><name val="Arial"/></font></fonts>' +
+      '<fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>' +
+      '<fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/><bgColor indexed="64"/></patternFill></fill>' +
+      '<fill><patternFill patternType="solid"><fgColor rgb="FFE7E6E6"/><bgColor indexed="64"/></patternFill></fill></fills>' +
+      '<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>' +
+      '<border><left style="thin"><color rgb="FF999999"/></left><right style="thin"><color rgb="FF999999"/></right><top style="thin"><color rgb="FF999999"/></top><bottom style="thin"><color rgb="FF999999"/></bottom><diagonal/></border></borders>' +
+      '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+      '<cellXfs count="12">' +
+      '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
+      '<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>' +
+      '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>' +
+      '<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+      '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>' +
+      '<xf numFmtId="4" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment vertical="top"/></xf>' +
+      '<xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="top"/></xf>' +
+      '<xf numFmtId="0" fontId="1" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>' +
+      '<xf numFmtId="4" fontId="1" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"/>' +
+      '<xf numFmtId="3" fontId="1" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"/>' +
+      '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
+      '<xf numFmtId="3" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment vertical="top"/></xf>' +
+      '</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
+
+    const files = [];
+    let ct = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+      '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>';
+    let wb = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook ' + NS + ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView/></bookViews><sheets>';
+    let rel = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">';
+    let nm = "";
+    lembarList.forEach((s, i) => {
+      const n = i + 1;
+      ct += '<Override PartName="/xl/worksheets/sheet' + n + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>';
+      wb += '<sheet name="' + esc(s.nama) + '" sheetId="' + n + '" r:id="rId' + n + '"/>';
+      rel += '<Relationship Id="rId' + n + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + n + '.xml"/>';
+      nm += '<definedName name="_xlnm.Print_Titles" localSheetId="' + i + '">\'' + esc(s.nama) + "'!$" + s.judulBaris + ":$" + s.judulBaris + "</definedName>";
+      files.push({ name: "xl/worksheets/sheet" + n + ".xml", data: s.lembar.xml() });
+    });
+    const nS = lembarList.length;
+    rel += '<Relationship Id="rId' + (nS + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>';
+    wb += "</sheets><definedNames>" + nm + "</definedNames></workbook>";
+    ct += "</Types>";
+    files.unshift(
+      { name: "[Content_Types].xml", data: ct },
+      { name: "_rels/.rels", data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>' },
+      { name: "xl/workbook.xml", data: wb },
+      { name: "xl/_rels/workbook.xml.rels", data: rel },
+      { name: "xl/styles.xml", data: styles }
+    );
+    return buatZip(files);
+  }
+
+  // ---------- PDF ----------
+  const HV = [278,278,355,556,556,889,667,191,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,278,278,584,584,584,556,1015,667,667,722,722,667,611,778,722,278,500,667,556,833,722,778,667,778,722,667,611,722,667,944,667,667,611,278,278,278,469,556,333,556,556,500,556,556,278,556,556,222,222,500,222,833,556,556,556,556,333,500,278,556,500,722,500,500,500,334,260,334,584,556,556,556,222,556,333,1000,556,556,333,1000,667,333,1000,556,611,556,556,222,222,333,333,350,556,1000,333,1000,500,333,944,556,500,500,278,333,556,556,556,556,260,556,333,737,370,556,584,333,737,333,400,584,333,333,333,556,537,278,333,333,365,556,834,834,834,611,667,667,667,667,667,667,1000,722,667,667,667,667,278,278,278,278,722,722,778,778,778,778,778,584,778,722,722,722,722,667,667,611,556,556,556,556,556,556,889,500,556,556,556,556,278,278,278,278,556,556,556,556,556,556,556,584,611,556,556,556,556,500,556,500];
+  const HB = [278,333,474,556,556,889,722,238,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,333,333,584,584,584,611,975,722,722,722,722,667,611,778,722,278,556,722,611,833,722,778,667,778,722,667,611,722,667,944,667,667,611,333,278,333,584,556,333,556,611,556,611,556,333,611,611,278,278,556,278,889,611,611,611,611,389,556,333,611,556,778,556,556,500,389,280,389,584,611,556,611,278,556,500,1000,556,556,333,1000,667,333,1000,611,611,611,611,278,278,500,500,350,556,1000,333,1000,556,333,944,611,500,556,278,333,556,556,556,556,280,556,333,737,370,556,584,333,737,333,400,584,333,333,333,611,556,278,333,333,365,556,834,834,834,611,722,722,722,722,722,722,1000,722,667,667,667,667,278,278,278,278,722,722,778,778,778,778,778,584,778,722,722,722,722,667,667,611,556,556,556,556,556,556,889,556,556,556,556,556,278,278,278,278,611,611,611,611,611,611,611,584,611,611,611,611,611,556,611,556];
+  const PETA_WIN = { 8364: 128, 8218: 130, 402: 131, 8222: 132, 8230: 133, 8224: 134, 8225: 135, 710: 136, 8240: 137, 352: 138, 8249: 139, 338: 140, 381: 142, 8216: 145, 8217: 146, 8220: 147, 8221: 148, 8226: 149, 8211: 150, 8212: 151, 732: 152, 8482: 153, 353: 154, 8250: 155, 339: 156, 382: 158, 376: 159 };
+  function kodeWin(c) {
+    if (c < 32) return 32;
+    if (c <= 126) return c;
+    if (c >= 160 && c <= 255) return c;
+    return PETA_WIN[c] || 63;
+  }
+  function lebarTeks(t, tebal, ukuran) {
+    const tab = tebal ? HB : HV; let w = 0;
+    for (let i = 0; i < t.length; i++) w += tab[kodeWin(t.charCodeAt(i)) - 32] || 500;
+    return w * ukuran / 1000;
+  }
+  function pdfStr(t) {
+    let o = "";
+    for (let i = 0; i < t.length; i++) {
+      const b = kodeWin(t.charCodeAt(i));
+      if (b === 40 || b === 41 || b === 92) o += "\\" + String.fromCharCode(b);
+      else if (b < 32 || b > 126) o += "\\" + ("00" + b.toString(8)).slice(-3);
+      else o += String.fromCharCode(b);
+    }
+    return o;
+  }
+  function bungkus(t, tebal, ukuran, maks) {
+    t = String(t == null ? "" : t).replace(/\s+/g, " ").trim();
+    if (!t) return [""];
+    const baris = []; let cur = "";
+    t.split(" ").forEach((kata) => {
+      let k = kata;
+      while (lebarTeks(k, tebal, ukuran) > maks) {          // kata yang lebih lebar dari kolom dipotong
+        let n = k.length;
+        while (n > 1 && lebarTeks(k.slice(0, n), tebal, ukuran) > maks) n--;
+        if (cur) { baris.push(cur); cur = ""; }
+        baris.push(k.slice(0, n)); k = k.slice(n);
+      }
+      const coba = cur ? cur + " " + k : k;
+      if (cur && lebarTeks(coba, tebal, ukuran) > maks) { baris.push(cur); cur = k; } else cur = coba;
+    });
+    if (cur) baris.push(cur);
+    return baris;
+  }
+
+  function buatPdf(daftar, info) {
+    const W = 841.89, H = 595.28, M = 28, BAWAH = 34, LEBAR = W - 2 * M;
+    const halaman = [];
+    let ops = null, y = 0, labelFooter = "";
+    const f2 = (n) => n.toFixed(2);
+    function halBaru(label) { ops = []; halaman.push({ ops: ops, label: label }); labelFooter = label; y = H - M; }
+    function teks(x, yy, t, o) {
+      o = o || {};
+      const ukuran = o.ukuran || 7.5, tebal = !!o.tebal;
+      let xx = x;
+      if (o.rata === "kanan") xx = x - lebarTeks(t, tebal, ukuran);
+      else if (o.rata === "tengah") xx = x - lebarTeks(t, tebal, ukuran) / 2;
+      if (o.warna !== undefined) ops.push(f2(o.warna) + " g");
+      ops.push("BT /" + (tebal ? "F2" : "F1") + " " + f2(ukuran) + " Tf 1 0 0 1 " + f2(xx) + " " + f2(yy) + " Tm (" + pdfStr(t) + ") Tj ET");
+      if (o.warna !== undefined) ops.push("0 g");
+    }
+    function kotak(x, yy, w, h, isi, garis) {
+      if (isi) ops.push(isi + (/ /.test(isi) ? " rg " : " g ") + f2(x) + " " + f2(yy) + " " + f2(w) + " " + f2(h) + " re f 0 g");
+      if (garis) ops.push("0.55 G 0.5 w " + f2(x) + " " + f2(yy) + " " + f2(w) + " " + f2(h) + " re S");
+    }
+    function garis(x1, y1, x2, y2, abu) {
+      ops.push((abu || "0.75") + " G 0.4 w " + f2(x1) + " " + f2(y1) + " m " + f2(x2) + " " + f2(y2) + " l S");
+    }
+
+    const UK = 7.5, TINGGI_BARIS = 9.2, PAD = 3;
+    function tabel(kolom, barisData, opsi) {
+      const total = kolom.reduce((a, k) => a + k.w, 0);
+      function kepala() {
+        let x = M;
+        const h = 17;
+        kotak(M, y - h, total, h, "1 1 0", true);
+        kolom.forEach((k) => {
+          if (k.rata === "kanan") teks(x + k.w - PAD, y - 11.5, k.judul, { tebal: true, rata: "kanan", ukuran: 7.5 });
+          else teks(x + PAD, y - 11.5, k.judul, { tebal: true, ukuran: 7.5 });
+          x += k.w;
+        });
+        y -= h;
+      }
+      kepala();
+      barisData.forEach((b) => {
+        const isi = b.sel.map((t, i) => bungkus(t, b.tebal, UK, kolom[i].w - 2 * PAD));
+        const n = Math.max.apply(null, isi.map((l) => l.length));
+        const h = n * TINGGI_BARIS + 2 * PAD - 1;
+        if (y - h < BAWAH) {
+          halBaru(labelFooter);
+          teks(M, y - 8, opsi.lanjut, { tebal: true, ukuran: 9 });
+          y -= 18;
+          kepala();
+        }
+        if (b.fill) kotak(M, y - h, total, h, b.fill, false);
+        let x = M;
+        kolom.forEach((k, i) => {
+          isi[i].forEach((ln, j) => {
+            const yy = y - PAD - 6.3 - j * TINGGI_BARIS;
+            if (k.rata === "kanan") teks(x + k.w - PAD, yy, ln, { rata: "kanan", tebal: b.tebal, ukuran: UK });
+            else teks(x + PAD, yy, ln, { tebal: b.tebal, ukuran: UK });
+          });
+          x += k.w;
+        });
+        garis(M, y - h, M + total, y - h);
+        y -= h;
+      });
+    }
+
+    const periodeUmum = periodeTeks(info.dari, info.sampai, "", "");
+
+    // Halaman ringkasan bila lebih dari satu rekening
+    if (daftar.length > 1) {
+      halBaru("Ringkasan");
+      teks(M, y - 14, "RINGKASAN REKENING KORAN", { tebal: true, ukuran: 15 });
+      teks(W - M, y - 12, "Dicetak: " + info.cetak, { rata: "kanan", ukuran: 7.5 });
+      y -= 22;
+      teks(M, y - 9, "Periode: " + periodeUmum + "   |   " + daftar.length + " rekening", { ukuran: 8.5 });
+      y -= 20;
+      const kol = [
+        { judul: "Rekening", w: 296 }, { judul: "Transaksi", w: 56, rata: "kanan" }, { judul: "Saldo Awal", w: 108, rata: "kanan" },
+        { judul: "Total Debet", w: 108, rata: "kanan" }, { judul: "Total Kredit", w: 108, rata: "kanan" }, { judul: "Saldo Akhir", w: 110, rata: "kanan" }
+      ];
+      const br = daftar.map((x) => ({ sel: [x.rek, fmt(x.n), fmtSen(x.awalC), fmtSen(x.dC), fmtSen(x.kC), fmtSen(x.akhirC)] }));
+      let ta = 0, td = 0, tk = 0, tz = 0, tn = 0;
+      daftar.forEach((x) => { ta += x.awalC; td += x.dC; tk += x.kC; tz += x.akhirC; tn += x.n; });
+      br.push({ sel: ["TOTAL", fmt(tn), fmtSen(ta), fmtSen(td), fmtSen(tk), fmtSen(tz)], tebal: true, fill: "0.9" });
+      tabel(kol, br, { lanjut: "RINGKASAN REKENING KORAN (lanjutan)" });
+    }
+
+    daftar.forEach((x) => {
+      halBaru(x.rek);
+      teks(M, y - 14, "REKENING KORAN", { tebal: true, ukuran: 15 });
+      teks(W - M, y - 12, "Dicetak: " + info.cetak, { rata: "kanan", ukuran: 7.5 });
+      y -= 24;
+      bungkus(x.rek, true, 11, LEBAR).forEach((ln) => { teks(M, y - 10, ln, { tebal: true, ukuran: 11 }); y -= 14; });
+      teks(M, y - 8, "Periode: " + periodeTeks(info.dari, info.sampai, x.tglAwal, x.tglAkhir) + "   |   " + fmt(x.n) + " transaksi", { ukuran: 8.5 });
+      y -= 18;
+      const bw = (LEBAR - 3 * 8) / 4, bh = 36;
+      [["SALDO AWAL", x.awalC], ["TOTAL DEBET", x.dC], ["TOTAL KREDIT", x.kC], ["SALDO AKHIR", x.akhirC]].forEach((p, i) => {
+        const bx = M + i * (bw + 8);
+        kotak(bx, y - bh, bw, bh, i === 3 ? "1 1 0" : "0.95", true);
+        teks(bx + 7, y - 12, p[0], { tebal: true, ukuran: 7, warna: 0.25 });
+        teks(bx + bw - 7, y - 28, "Rp " + fmtSen(p[1]), { tebal: true, ukuran: 12, rata: "kanan" });
+      });
+      y -= bh + 12;
+      const kol = [
+        { judul: "Tanggal", w: 48 }, { judul: "No Transaksi", w: 86 }, { judul: "Keterangan Transaksi", w: 270 },
+        { judul: "Tagging Event", w: 118 }, { judul: "Debet", w: 78, rata: "kanan" }, { judul: "Kredit", w: 78, rata: "kanan" }, { judul: "Saldo", w: 108, rata: "kanan" }
+      ];
+      const br = x.rows.map((b) => ({ sel: [tglId(b.tgl), b.no, b.ket, b.tag, b.dC ? fmtSen(b.dC) : "", b.kC ? fmtSen(b.kC) : "", fmtSen(b.sC)] }));
+      br.push({ sel: ["TOTAL", "", "", "", fmtSen(x.dC), fmtSen(x.kC), fmtSen(x.akhirC)], tebal: true, fill: "0.9" });
+      tabel(kol, br, { lanjut: "REKENING KORAN - " + x.rek + " (lanjutan)" });
+    });
+
+    // Kaki halaman + rakitan berkas
+    const N = halaman.length;
+    halaman.forEach((h, i) => {
+      ops = h.ops;
+      garis(M, 24, W - M, 24, "0.6");
+      teks(M, 14, "DNK GROUP  |  Rekening Koran  |  " + h.label.slice(0, 90), { ukuran: 7, warna: 0.35 });
+      teks(W - M, 14, "Halaman " + (i + 1) + " dari " + N, { ukuran: 7, rata: "kanan", warna: 0.35 });
+    });
+    const objs = [];
+    objs[1] = "<</Type/Catalog/Pages 2 0 R>>";
+    objs[3] = "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>";
+    objs[4] = "<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold/Encoding/WinAnsiEncoding>>";
+    const kids = [];
+    halaman.forEach((h, i) => {
+      const pid = 5 + i * 2, cid = 6 + i * 2;
+      kids.push(pid + " 0 R");
+      objs[pid] = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 " + f2(W) + " " + f2(H) + "]/Resources<</Font<</F1 3 0 R/F2 4 0 R>>>>/Contents " + cid + " 0 R>>";
+      const s = h.ops.join("\n");
+      objs[cid] = "<</Length " + s.length + ">>\nstream\n" + s + "\nendstream";
+    });
+    objs[2] = "<</Type/Pages/Kids[" + kids.join(" ") + "]/Count " + N + ">>";
+    objs[5 + N * 2] = "<</Title (" + pdfStr("Rekening Koran") + ")/Producer (DNK Rekonsiliasi)>>";
+    let out = "%PDF-1.4\n";
+    const offs = [];
+    for (let i = 1; i < objs.length; i++) {
+      offs[i] = out.length;
+      out += i + " 0 obj\n" + objs[i] + "\nendobj\n";
+    }
+    const xref = out.length;
+    out += "xref\n0 " + objs.length + "\n0000000000 65535 f \n";
+    for (let i = 1; i < objs.length; i++) out += ("0000000000" + offs[i]).slice(-10) + " 00000 n \n";
+    out += "trailer\n<</Size " + objs.length + "/Root 1 0 R/Info " + (5 + N * 2) + " 0 R>>\nstartxref\n" + xref + "\n%%EOF";
+    const u8 = new Uint8Array(out.length);
+    for (let i = 0; i < out.length; i++) u8[i] = out.charCodeAt(i) & 255;
+    return u8;
+  }
+
 
   // ---------- Mulai ----------
   (async function mulai() {
