@@ -152,6 +152,8 @@
         </div>
       </div>
 
+      <div id="peringatanKunci" class="pesan err" role="alert" aria-live="assertive" hidden></div>
+
       <div class="row">
         <label for="tanggalInput">Tanggal Input</label>
         <input id="tanggalInput" type="date" required>
@@ -286,7 +288,7 @@
   "use strict";
 
   // URL Web App Google Apps Script (proyek yang berisi fungsi form universal)
-  const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxIsH5g7dSj8Pb4zMku9m3s0mvuMxzbrFsku6HhuC2JI7wIUC6dFaof70zQ16rqeyXS8A/exec";
+  const SCRIPT_URL = "PASTE_URL_WEB_APP_PROSES_DI_SINI";
   const KUNCI_PIN = "prosesPin";
   const BATAS_DAFTAR = 100;
 
@@ -297,6 +299,8 @@
   const state = {
     master: { rekeningList: [], jenisPembayaranList: [] },
     daftar: [],
+    kunci: null,        // {batal, terisi:{jenis: nominal}, kurang} dari transaksi yang dipilih
+    kunciTeks: "",
     nilai: { nominalDealing: 0, nominalTransaksi: 0, nominalKurang: 0, nominalBayar: 0 }
   };
 
@@ -427,6 +431,54 @@
     $(id).addEventListener("focus", () => { if (state.nilai[id] === 0) $(id).select(); });
   });
 
+  // ---------- Kunci: jenis pembayaran tidak ganda, nominal tidak melebihi kekurangan, transaksi batal ----------
+  function ketTerisi(k, j) {
+    const n = k.terisi[j];
+    return n >= 1 ? " (" + rupiah(n) + ")" : "";
+  }
+  function terapkanKunci() {
+    const k = state.kunci;
+    const s = $("jenisPembayaran");
+    Array.prototype.forEach.call(s.options, (o) => {
+      if (!o.value) return;
+      if (o.dataset.asli === undefined) o.dataset.asli = o.textContent;
+      const sudah = !!(k && k.terisi && k.terisi[o.value] > 0);
+      o.disabled = sudah || !!(k && k.batal);
+      o.textContent = k && k.batal ? o.dataset.asli + " \u2014 transaksi dibatalkan"
+        : sudah ? o.dataset.asli + " \u2014 sudah dibayar" + ketTerisi(k, o.value) : o.dataset.asli;
+    });
+    if (s.selectedIndex > 0 && s.options[s.selectedIndex].disabled) s.selectedIndex = 0;
+    perbaruiKunci();
+  }
+  function hapusKunci() { state.kunci = null; state.kunciTeks = ""; terapkanKunci(); }
+  // Daftar pelanggaran aturan kunci untuk isian saat ini
+  function masalahKunci() {
+    const k = state.kunci;
+    if (!k) return [];
+    if (k.batal) return ["Transaksi sudah dibatalkan."];
+    const m = [];
+    const j = $("jenisPembayaran").value;
+    if (j && k.terisi[j] > 0) m.push(j + " sudah dibayar" + ketTerisi(k, j) + ". Tidak boleh diinput dua kali, pilih jenis pembayaran lain.");
+    if (state.nilai.nominalBayar > k.kurang) m.push("Nominal Bayar (" + rupiah(state.nilai.nominalBayar) + ") melebihi Nominal Kurang Bayar (" + rupiah(k.kurang) + ").");
+    return m;
+  }
+  function perbaruiKunci() {
+    const el = $("peringatanKunci");
+    const m = masalahKunci();
+    const k = state.kunci;
+    if (m.length) {
+      el.className = "pesan err"; el.textContent = m.join(" "); el.hidden = false;
+    } else if (k && Object.keys(k.terisi).length) {
+      el.className = "pesan info";
+      el.textContent = "Sudah dibayar: " + Object.keys(k.terisi).map((j) => j + ketTerisi(k, j)).join(", ") + ". Kekurangan saat ini " + rupiah(k.kurang) + ".";
+      el.hidden = false;
+    } else {
+      el.hidden = true; el.textContent = "";
+    }
+  }
+  $("jenisPembayaran").addEventListener("change", perbaruiKunci);
+  $("nominalBayar").addEventListener("input", perbaruiKunci);
+
   // ---------- Master data ----------
   function isiJenisPembayaran(list) {
     const s = $("jenisPembayaran");
@@ -435,6 +487,7 @@
     o0.value = ""; o0.disabled = true; o0.defaultSelected = true; o0.selected = true; o0.textContent = "Pilih Jenis Pembayaran";
     s.appendChild(o0);
     (list || []).forEach((v) => { const o = document.createElement("option"); o.value = v; o.textContent = v; s.appendChild(o); });
+    terapkanKunci();
   }
 
   $("kategoriBiaya").addEventListener("change", () => {
@@ -531,6 +584,7 @@
     dd.hidden = false;
     inKode.setAttribute("aria-expanded", "true");
   }
+  inKode.addEventListener("input", () => { if (state.kunciTeks && inKode.value !== state.kunciTeks) hapusKunci(); });
   inKode.addEventListener("input", bukaDropdown);
   inKode.addEventListener("focus", bukaDropdown);
   inKode.addEventListener("keydown", (e) => {
@@ -552,8 +606,8 @@
     tarikDetail(it.text);
   }
 
-  async function tarikDetail(teks) {
-    setStatus("Mengambil detail transaksi...", "info");
+  async function tarikDetail(teks, pertahankanStatus) {
+    if (!pertahankanStatus) setStatus("Mengambil detail transaksi...", "info");
     try {
       const res = await panggil("detail", { val: teks });
       const d = res.data;
@@ -565,10 +619,15 @@
         setRupiah("nominalTransaksi", d.nominalTransaksi);
         setRupiah("nominalKurang", d.nominalKurang);
         ["namaEvent", "namaVendor", "nominalDealing", "nominalTransaksi", "nominalKurang"].forEach((id) => $(id).classList.add("otomatis"));
+        state.kunci = { batal: !!d.batal, terisi: d.jenisTerisi || {}, kurang: Math.round(Number(d.nominalKurang) || 0) };
+        state.kunciTeks = teks;
+        terapkanKunci();
+      } else {
+        hapusKunci();
       }
-      setStatus("", "");
+      if (!pertahankanStatus) setStatus("", "");
     } catch (e) {
-      setStatus("Detail transaksi gagal dimuat: " + e.message, "err");
+      if (!pertahankanStatus) setStatus("Detail transaksi gagal dimuat: " + e.message, "err");
     }
   }
 
@@ -624,6 +683,15 @@
       return;
     }
 
+    const mk = masalahKunci();
+    if (mk.length) {
+      perbaruiKunci();
+      setStatus("Tidak bisa disimpan: " + mk.join(" "), "err");
+      $("peringatanKunci").scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+    setStatus("", "");
+
     const d = ambilData();
     const pasangan = [
       ["Cari / Transaksi", d.kodeUnik],
@@ -675,6 +743,7 @@
     $("tanggalTransaksi").value = hariIni();
     const s = $("sumberRekening");
     s.innerHTML = '<option value="" disabled selected>Pilih Kategori Terlebih Dahulu</option>';
+    hapusKunci();
   }
 
   $("btnYa").addEventListener("click", async () => {
@@ -692,6 +761,7 @@
       muatDaftar();
     } catch (e) {
       setStatus("Gagal menyimpan: " + e.message, "err");
+      if ($("kodeUnik").value.trim()) tarikDetail($("kodeUnik").value.trim(), true);
     } finally {
       $("btnSimpan").disabled = false;
       $("loading").hidden = true;
